@@ -84,6 +84,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var flash: View
     private lateinit var folderText: TextView
     private lateinit var countText: TextView
+    private lateinit var uploadBtn: TextView
     private lateinit var lastText: TextView
     private lateinit var recText: TextView
     private lateinit var torchBtn: Button
@@ -156,6 +157,7 @@ class MainActivity : ComponentActivity() {
         flash = findViewById(R.id.flash)
         folderText = findViewById(R.id.folder)
         countText = findViewById(R.id.count)
+        uploadBtn = findViewById(R.id.upload)
         lastText = findViewById(R.id.last)
         recText = findViewById(R.id.rec)
         torchBtn = findViewById(R.id.torch)
@@ -215,8 +217,9 @@ class MainActivity : ComponentActivity() {
             torchOn = false
             startCamera()
         }
-        folderText.setOnClickListener { toggleTarget() }
-        UploadQueue.pending.observe(this) { updateCount() }
+        uploadBtn.setOnClickListener { sendToServer() }
+        UploadQueue.pending.observe(this) { updateUploadBtn() }
+        UploadQueue.running.observe(this) { updateUploadBtn() }
         UploadQueue.status.observe(this) { msg -> if (msg != null) lastText.text = msg }
         UploadQueue.refresh(this)
         modePhoto.setOnClickListener { setMode(false) }
@@ -728,37 +731,62 @@ class MainActivity : ComponentActivity() {
 
     // ---------- UI ----------
 
-    private fun toServer() = prefs.getBoolean(KEY_TARGET_SERVER, false)
+    private var serverReady = false
 
     private fun updateFolderLabel() {
         val tree = treeDir()
         val sub = subName()
-        folderText.text = if (toServer()) {
-            val cfg = ServerSettings.load(this)
-            "⇅ Server  " + (if (sub.isEmpty()) cfg.display else cfg.display + "\\" + sub.replace('/', '\\'))
-        } else {
-            "▣ Telefon  " + when {
-                tree == null -> "složka není vybraná"
-                sub.isEmpty() -> tree.name ?: "vybraná složka"
-                else -> "${tree.name} / $sub"
-            }
+        folderText.text = when {
+            tree == null -> "Složka není vybraná"
+            sub.isEmpty() -> tree.name ?: "Vybraná složka"
+            else -> "${tree.name} / $sub"
         }
+        serverReady = ServerSettings.load(this).isValid
+        updateUploadBtn()
     }
 
-    /** Ťuknutí na horní štítek přepíná, kam se ukládá: jen telefon, nebo telefon + odeslání na server. */
-    private fun toggleTarget() {
-        if (!toServer() && !ServerSettings.load(this).isValid) {
+    private fun updateUploadBtn() {
+        val n = UploadQueue.pending.value ?: 0
+        val busy = UploadQueue.running.value == true
+        uploadBtn.visibility = if (serverReady || n > 0) View.VISIBLE else View.GONE
+        uploadBtn.text = when {
+            busy -> "⇪ Odesílám…"
+            n > 0 -> "⇪ Odeslat ($n)"
+            else -> "⇪ Odesláno"
+        }
+        uploadBtn.alpha = if (n > 0 && !busy) 1f else 0.6f
+        uploadBtn.setTextColor(if (n > 0 && !busy) ACCENT else Color.WHITE)
+    }
+
+    /** Ruční odeslání fronty na server (jediný způsob – nic se neodesílá samo). */
+    private fun sendToServer() {
+        if (UploadQueue.running.value == true) return
+        val cfg = ServerSettings.load(this)
+        if (!cfg.isValid) {
             Toast.makeText(this, "Nejdřív nastav server", Toast.LENGTH_SHORT).show()
             showServerSettings()
             return
         }
-        prefs.edit().putBoolean(KEY_TARGET_SERVER, !toServer()).apply()
-        updateFolderLabel()
-        lastText.text = if (toServer()) "Ukládá se do telefonu a odesílá na server" else "Ukládá se jen do telefonu"
+        if ((UploadQueue.pending.value ?: 0) == 0) {
+            lastText.text = "Nic k odeslání – všechny soubory už jsou na serveru."
+            return
+        }
+        if (cfg.wifiOnly) {
+            val cm = getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+            val wifi = caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true ||
+                caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) == true
+            if (!wifi) {
+                lastText.text = "Nejsi na Wi-Fi – odesílání přes data je v nastavení serveru vypnuté."
+                return
+            }
+        }
+        UploadQueue.start(this)
     }
 
+    /** Každý nový soubor se zapíše do seznamu k odeslání (pokud je server nastavený). */
     private fun queueUpload(file: DocumentFile, fallbackName: String, remoteDir: String) {
-        if (!toServer()) return
+        if (!serverReady) return
         UploadQueue.add(this, UploadQueue.Item(file.uri.toString(), file.name ?: fallbackName, remoteDir.replace('/', '\\')))
     }
 
@@ -777,8 +805,6 @@ class MainActivity : ComponentActivity() {
         var t = "$shots $photoWord"
         if (videos > 0) t += " · $videos $videoWord"
         if (p > 0) t += " · ukládám $p"
-        val up = UploadQueue.pending.value ?: 0
-        if (up > 0) t += " · ↑$up"
         countText.text = t
     }
 
@@ -927,7 +953,7 @@ class MainActivity : ComponentActivity() {
         val wifi = CheckBox(this).apply { text = "Odesílat jen přes Wi-Fi"; isChecked = cfg.wifiOnly }
         val del = CheckBox(this).apply { text = "Po odeslání smazat z telefonu"; isChecked = cfg.deleteAfter }
         val note = TextView(this).apply {
-            text = "Soubory se vždy nejdřív uloží do telefonu a pak se odešlou. Když server není dostupný, počkají ve frontě (↑ v počítadle)."
+            text = "Fotky a videa se ukládají do složky v telefonu. Na server je odešle až tlačítko ⇪ Odeslat nahoře – nic se neodesílá samo."
             setPadding(0, pad, 0, 0); textSize = 13f
         }
         box.addView(label("Adresa sdílené složky (SMB)"))
@@ -952,10 +978,6 @@ class MainActivity : ComponentActivity() {
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Uložit") { _, _ ->
                 ServerSettings.save(this, current())
-                if (ServerSettings.load(this).isValid) {
-                    prefs.edit().putBoolean(KEY_TARGET_SERVER, true).apply()
-                    UploadQueue.schedule(this, replace = true)
-                }
                 updateFolderLabel()
             }
             .setNeutralButton("Vyzkoušet", null)
@@ -970,8 +992,7 @@ class MainActivity : ComponentActivity() {
                 val msg = try {
                     "✔ " + Smb.test(c)
                 } catch (e: Exception) {
-                    "✘ Nepovedlo se: " + (e.message ?: e.javaClass.simpleName) +
-                        "\nZkontroluj adresu, jméno a heslo a že je telefon ve firemní síti."
+                    UploadWorker.errorText(e)
                 }
                 runOnUiThread {
                     btn.isEnabled = true
@@ -1001,6 +1022,5 @@ class MainActivity : ComponentActivity() {
         const val KEY_VIDEO_Q = "videoQ"
         const val KEY_AUDIO = "audio"
         const val KEY_VIDEO_MODE = "videoMode"
-        const val KEY_TARGET_SERVER = "targetServer"
     }
 }

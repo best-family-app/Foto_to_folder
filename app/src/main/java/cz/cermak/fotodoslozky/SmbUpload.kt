@@ -7,10 +7,7 @@ import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.MutableLiveData
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKeys
-import androidx.work.BackoffPolicy
-import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
-import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
@@ -189,8 +186,10 @@ object UploadQueue {
     data class Item(val uri: String, val name: String, val dir: String)
 
     private const val FILE = "upload_queue.json"
-    private const val WORK = "smb-upload"
+    private const val WORK_LEGACY = "smb-upload"      // automatické odesílání ve verzi 1.2
+    private const val WORK = "smb-upload-manual"
     val pending = MutableLiveData(0)
+    val running = MutableLiveData(false)
     val status = MutableLiveData<String?>(null)
 
     @Synchronized
@@ -221,7 +220,6 @@ object UploadQueue {
         val l = read(ctx)
         l += item
         write(ctx, l)
-        schedule(ctx)
     }
 
     @Synchronized
@@ -235,37 +233,44 @@ object UploadQueue {
     }
 
     @Synchronized
+    fun size(ctx: Context): Int = read(ctx).size
+
+    @Synchronized
     fun refresh(ctx: Context) {
-        val n = read(ctx).size
-        pending.postValue(n)
-        if (n > 0) schedule(ctx)
+        pending.postValue(read(ctx).size)
+        // zrušit případné automatické pokusy ze starší verze aplikace
+        WorkManager.getInstance(ctx.applicationContext).cancelUniqueWork(WORK_LEGACY)
     }
 
-    /** replace = true po změně nastavení (nová podmínka Wi-Fi / data platí hned). */
-    fun schedule(ctx: Context, replace: Boolean = false) {
-        val net = if (ServerSettings.load(ctx).wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
-        val req = OneTimeWorkRequestBuilder<UploadWorker>()
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(net).build())
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
-            .build()
+    /** Odeslání jen na pokyn uživatele – jeden průchod frontou, bez automatického opakování. */
+    fun start(ctx: Context) {
+        if (running.value == true) return
+        running.value = true
+        val req = OneTimeWorkRequestBuilder<UploadWorker>().build()
         WorkManager.getInstance(ctx.applicationContext)
-            .enqueueUniqueWork(WORK, if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.APPEND_OR_REPLACE, req)
+            .enqueueUniqueWork(WORK, ExistingWorkPolicy.KEEP, req)
     }
 }
 
 class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
     override fun doWork(): Result {
         val ctx = applicationContext
-        if (UploadQueue.peek(ctx) == null) return Result.success()
-        val cfg = ServerSettings.load(ctx)
-        if (!cfg.isValid) {
-            UploadQueue.status.postValue("Server není nastavený – soubory čekají v telefonu.")
-            return Result.success()
-        }
-        return try {
+        try {
+            val total = UploadQueue.size(ctx)
+            if (total == 0) {
+                UploadQueue.status.postValue("Nic k odeslání.")
+                return Result.success()
+            }
+            val cfg = ServerSettings.load(ctx)
+            if (!cfg.isValid) {
+                UploadQueue.status.postValue("Server není nastavený – soubory zůstávají v telefonu.")
+                return Result.success()
+            }
+            var done = 0
             Smb.withShare(cfg) { share ->
                 while (true) {
                     val item = UploadQueue.peek(ctx) ?: break
+                    UploadQueue.status.postValue("Odesílám ${done + 1}/$total: ${item.name}")
                     val uri = Uri.parse(item.uri)
                     val input = try {
                         ctx.contentResolver.openInputStream(uri)
@@ -279,16 +284,38 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
                         UploadQueue.remove(ctx, item)
                         continue
                     }
-                    val saved = input.use { Smb.upload(share, cfg, item.dir, item.name, it) }
+                    input.use { Smb.upload(share, cfg, item.dir, item.name, it) }
                     UploadQueue.remove(ctx, item)
                     if (cfg.deleteAfter) runCatching { DocumentFile.fromSingleUri(ctx, uri)?.delete() }
-                    UploadQueue.status.postValue("Odesláno na server: $saved")
+                    done++
                 }
             }
-            Result.success()
+            UploadQueue.status.postValue("✔ Odesláno na server: $done")
+            return Result.success()
         } catch (e: Exception) {
-            UploadQueue.status.postValue("Server nedostupný (${e.message ?: e.javaClass.simpleName}) – zkusím znovu později.")
-            Result.retry()
+            UploadQueue.status.postValue(errorText(e))
+            return Result.failure()
+        } finally {
+            UploadQueue.running.postValue(false)
+        }
+    }
+
+    companion object {
+        /** Srozumitelná hláška; u chyb přihlášení výslovně varovat před dalšími pokusy. */
+        fun errorText(e: Exception): String {
+            val m = e.message ?: e.javaClass.simpleName
+            return when {
+                m.contains("ACCOUNT_LOCKED") || m.contains("0xc0000234", true) ->
+                    "✘ Účet je zamčený (příliš mnoho chybných pokusů). Počkej na odemčení nebo kontaktuj IT."
+                m.contains("LOGON_FAILURE") || m.contains("WRONG_PASSWORD") || m.contains("PASSWORD_EXPIRED") ||
+                    m.contains("ACCOUNT_DISABLED") || m.contains("Authentication failed") ->
+                    "✘ Přihlášení odmítnuto – zkontroluj doménu, jméno a heslo (ne PIN). Opakované pokusy mohou účet zamknout."
+                m.contains("ACCESS_DENIED") ->
+                    "✘ Přístup odepřen – účet nemá právo zápisu do sdílené složky."
+                m.contains("failed to connect", true) || m.contains("timed out", true) ->
+                    "✘ Server nedostupný – je telefon ve správné síti? Soubory zůstávají ve frontě."
+                else -> "✘ Odeslání selhalo: $m"
+            }
         }
     }
 }
