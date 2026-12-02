@@ -1,0 +1,45 @@
+name: Sestavit APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Build
+        run: gradle :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Připravit APK
+        run: cp app/build/outputs/apk/release/app-release.apk FotoDoSlozky.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FotoDoSlozky-apk
+          path: FotoDoSlozky.apk
+
+      - name: Zveřejnit jako Release "latest"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest FotoDoSlozky.apk \
+            --target "${{ github.sha }}" \
+            --title "Foto do složky (poslední verze)" \
+            --notes "Stáhni FotoDoSlozky.apk do telefonu a nainstaluj."
