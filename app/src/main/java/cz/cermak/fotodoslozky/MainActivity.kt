@@ -110,6 +110,7 @@ class MainActivity : ComponentActivity() {
     private var rotation = Surface.ROTATION_0
     private var zoomStops: List<Float> = emptyList()
     private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val thumbExecutor: ExecutorService = Executors.newFixedThreadPool(2)
     private val pending = AtomicInteger(0)
     private var shots = 0
     private var videos = 0
@@ -217,11 +218,11 @@ class MainActivity : ComponentActivity() {
             torchOn = false
             startCamera()
         }
-        uploadBtn.setOnClickListener { sendToServer() }
-        UploadQueue.pending.observe(this) { updateUploadBtn() }
-        UploadQueue.running.observe(this) { updateUploadBtn() }
-        UploadQueue.status.observe(this) { msg -> if (msg != null) lastText.text = msg }
-        UploadQueue.refresh(this)
+        uploadBtn.setOnClickListener { showSyncList() }
+        SyncStore.pending.observe(this) { updateUploadBtn() }
+        SyncStore.running.observe(this) { updateUploadBtn() }
+        SyncStore.status.observe(this) { msg -> if (msg != null) lastText.text = msg }
+        SyncStore.cancelLegacy(this)
         modePhoto.setOnClickListener { setMode(false) }
         modeVideo.setOnClickListener { setMode(true) }
 
@@ -275,12 +276,18 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         updateFolderLabel()
+        refreshPending()
+    }
+
+    private fun refreshPending() {
+        ioExecutor.execute { SyncStore.refresh(this) }
     }
 
     override fun onDestroy() {
         orientation.disable()
         recording?.stop()
         ioExecutor.shutdown()
+        thumbExecutor.shutdown()
         super.onDestroy()
     }
 
@@ -746,30 +753,25 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun updateUploadBtn() {
-        val n = UploadQueue.pending.value ?: 0
-        val busy = UploadQueue.running.value == true
+        val n = SyncStore.pending.value ?: 0
+        val busy = SyncStore.running.value == true
         uploadBtn.visibility = if (serverReady || n > 0) View.VISIBLE else View.GONE
         uploadBtn.text = when {
             busy -> "⇪ Odesílám…"
             n > 0 -> "⇪ Odeslat ($n)"
             else -> "⇪ Odesláno"
         }
-        uploadBtn.alpha = if (n > 0 && !busy) 1f else 0.6f
+        uploadBtn.alpha = if (n > 0 || busy) 1f else 0.6f
         uploadBtn.setTextColor(if (n > 0 && !busy) ACCENT else Color.WHITE)
     }
 
-    /** Ruční odeslání fronty na server (jediný způsob – nic se neodesílá samo). */
-    private fun sendToServer() {
-        if (UploadQueue.running.value == true) return
+    /** Lze teď odesílat? (server nastaven, případně jen přes Wi-Fi) */
+    private fun canSend(): Boolean {
         val cfg = ServerSettings.load(this)
         if (!cfg.isValid) {
             Toast.makeText(this, "Nejdřív nastav server", Toast.LENGTH_SHORT).show()
             showServerSettings()
-            return
-        }
-        if ((UploadQueue.pending.value ?: 0) == 0) {
-            lastText.text = "Nic k odeslání – všechny soubory už jsou na serveru."
-            return
+            return false
         }
         if (cfg.wifiOnly) {
             val cm = getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
@@ -777,17 +779,196 @@ class MainActivity : ComponentActivity() {
             val wifi = caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true ||
                 caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) == true
             if (!wifi) {
-                lastText.text = "Nejsi na Wi-Fi – odesílání přes data je v nastavení serveru vypnuté."
-                return
+                Toast.makeText(this, "Nejsi na Wi-Fi – odesílání přes data je v nastavení serveru vypnuté.", Toast.LENGTH_LONG).show()
+                return false
             }
         }
-        UploadQueue.start(this)
+        return true
     }
 
-    /** Každý nový soubor se zapíše do seznamu k odeslání (pokud je server nastavený). */
+    /** Po uložení nového souboru jen přepočítat počet neodeslaných. */
+    @Suppress("UNUSED_PARAMETER")
     private fun queueUpload(file: DocumentFile, fallbackName: String, remoteDir: String) {
-        if (!serverReady) return
-        UploadQueue.add(this, UploadQueue.Item(file.uri.toString(), file.name ?: fallbackName, remoteDir.replace('/', '\\')))
+        refreshPending()
+    }
+
+    private fun fmtSize(b: Long): String = when {
+        b >= 1_000_000_000L -> String.format(Locale("cs", "CZ"), "%.1f GB", b / 1e9)
+        b >= 1_000_000L -> String.format(Locale("cs", "CZ"), "%.1f MB", b / 1e6)
+        else -> "${(b / 1000).coerceAtLeast(1)} kB"
+    }
+
+    /** Seznam neodeslaných souborů: odeslat / zrušit jednotlivě nebo vše. */
+    @SuppressLint("NewApi")
+    private fun showSyncList() {
+        val items = mutableListOf<SyncStore.Item>()
+        val sending = mutableSetOf<String>()
+        val thumbs = android.util.LruCache<String, android.graphics.Bitmap>(120)
+        val dateFmt = SimpleDateFormat("d.M. HH:mm", Locale("cs", "CZ"))
+
+        val header = TextView(this).apply {
+            setPadding(dp(24), dp(8), dp(24), dp(8))
+            textSize = 14f
+            text = "Načítám…"
+        }
+        val listView = android.widget.ListView(this)
+
+        class Holder(
+            val img: android.widget.ImageView,
+            val name: TextView,
+            val info: TextView,
+            val send: TextView,
+            val skip: TextView
+        ) { var key: String = "" }
+
+        lateinit var adapter: android.widget.BaseAdapter
+
+        fun updateHeader() {
+            val total = items.sumOf { it.size }
+            header.text = if (items.isEmpty()) "Vše je odesláno. 👍"
+            else "Neodesláno: ${items.size} (${fmtSize(total)})" +
+                (if (SyncStore.running.value == true) " · odesílám…" else "")
+        }
+
+        fun reload() {
+            ioExecutor.execute {
+                val list = SyncStore.scan(this)
+                runOnUiThread {
+                    items.clear(); items.addAll(list)
+                    sending.retainAll(list.map { it.uri.toString() }.toSet())
+                    updateHeader()
+                    adapter.notifyDataSetChanged()
+                }
+            }
+        }
+
+        adapter = object : android.widget.BaseAdapter() {
+            override fun getCount() = items.size
+            override fun getItem(position: Int): Any = items[position]
+            override fun getItemId(position: Int) = position.toLong()
+
+            override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup?): View {
+                val row: View
+                val h: Holder
+                if (convertView == null) {
+                    val img = android.widget.ImageView(this@MainActivity).apply {
+                        layoutParams = LinearLayout.LayoutParams(dp(56), dp(56))
+                        scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+                        setBackgroundColor(0xFF333333.toInt())
+                    }
+                    val name = TextView(this@MainActivity).apply { textSize = 14f; setSingleLine(true); ellipsize = android.text.TextUtils.TruncateAt.MIDDLE }
+                    val info = TextView(this@MainActivity).apply { textSize = 12f; alpha = 0.7f; setSingleLine(true); ellipsize = android.text.TextUtils.TruncateAt.END }
+                    val texts = LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(10), 0, dp(4), 0)
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                        addView(name); addView(info)
+                    }
+                    fun action(t: String) = TextView(this@MainActivity).apply {
+                        text = t; textSize = 14f; gravity = Gravity.CENTER
+                        setPadding(dp(10), dp(12), dp(10), dp(12))
+                        setTextColor(ACCENT)
+                    }
+                    val send = action("Odeslat")
+                    val skip = action("✕")
+                    row = LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(16), dp(6), dp(8), dp(6))
+                        addView(img); addView(texts); addView(send); addView(skip)
+                    }
+                    h = Holder(img, name, info, send, skip)
+                    row.tag = h
+                } else {
+                    row = convertView
+                    h = row.tag as Holder
+                }
+
+                val item = items[position]
+                val key = item.uri.toString()
+                h.key = key
+                h.name.text = (if (item.isVideo) "▶ " else "") + item.name
+                h.info.text = listOf(
+                    item.dir.ifEmpty { "/" },
+                    fmtSize(item.size),
+                    if (item.modified > 0) dateFmt.format(Date(item.modified)) else ""
+                ).filter { it.isNotEmpty() }.joinToString(" · ")
+
+                val isSending = key in sending
+                h.send.text = if (isSending) "čeká…" else "Odeslat"
+                h.send.isEnabled = !isSending
+                h.send.alpha = if (isSending) 0.5f else 1f
+                h.send.setOnClickListener {
+                    if (!canSend()) return@setOnClickListener
+                    sending += key
+                    notifyDataSetChanged()
+                    SyncStore.start(this@MainActivity, listOf(item.uri))
+                }
+                h.skip.setOnClickListener {
+                    SyncStore.markSkipped(this@MainActivity, listOf(item.uri))
+                    items.remove(item)
+                    updateHeader()
+                    notifyDataSetChanged()
+                    refreshPending()
+                }
+
+                // náhled
+                val cached = thumbs.get(key)
+                h.img.setImageBitmap(cached)
+                if (cached == null && Build.VERSION.SDK_INT >= 29) {
+                    thumbExecutor.execute {
+                        val bmp = runCatching {
+                            contentResolver.loadThumbnail(item.uri, Size(dp(112), dp(112)), null)
+                        }.getOrNull() ?: return@execute
+                        thumbs.put(key, bmp)
+                        runOnUiThread { if (h.key == key) h.img.setImageBitmap(bmp) }
+                    }
+                }
+                return row
+            }
+        }
+        listView.adapter = adapter
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(header)
+            addView(listView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(420)))
+        }
+
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("K odeslání na server")
+            .setView(box)
+            .setPositiveButton("Odeslat vše", null)
+            .setNeutralButton("Zrušit vše", null)
+            .setNegativeButton("Zavřít", null)
+            .show()
+
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            if (items.isEmpty() || !canSend()) return@setOnClickListener
+            items.forEach { sending += it.uri.toString() }
+            adapter.notifyDataSetChanged()
+            SyncStore.start(this)
+        }
+        dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            if (items.isEmpty()) return@setOnClickListener
+            AlertDialog.Builder(this)
+                .setMessage("Zrušit odeslání všech ${items.size} souborů? V telefonu zůstanou, jen se už nebudou nabízet k odeslání.")
+                .setPositiveButton("Zrušit vše") { _, _ ->
+                    SyncStore.markSkipped(this, items.map { it.uri })
+                    items.clear()
+                    updateHeader()
+                    adapter.notifyDataSetChanged()
+                    refreshPending()
+                }
+                .setNegativeButton("Ponechat", null)
+                .show()
+        }
+
+        // obnovovat seznam během odesílání
+        val obs = androidx.lifecycle.Observer<Int> { reload() }
+        SyncStore.changed.observe(this, obs)
+        dlg.setOnDismissListener { SyncStore.changed.removeObserver(obs) }
+        reload()
     }
 
     private fun updateCount() {

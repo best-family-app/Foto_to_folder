@@ -3,10 +3,12 @@ package cz.cermak.fotodoslozky
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.MutableLiveData
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKeys
+import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
@@ -181,74 +183,143 @@ object Smb {
     }
 }
 
-/** Fronta souborů čekajících na odeslání (přežije zavření aplikace). */
-object UploadQueue {
-    data class Item(val uri: String, val name: String, val dir: String)
+/**
+ * Stav synchronizace: neodeslané = všechny fotky a videa ve vybrané složce v telefonu (i v podsložkách),
+ * které ještě nebyly odeslány ani ručně zrušeny.
+ */
+object SyncStore {
+    data class Item(
+        val uri: Uri,
+        val name: String,
+        val dir: String,        // relativní cesta podsložky, např. "Zakázka 12/2026-12-02"
+        val size: Long,
+        val modified: Long,
+        val isVideo: Boolean
+    )
 
-    private const val FILE = "upload_queue.json"
-    private const val WORK_LEGACY = "smb-upload"      // automatické odesílání ve verzi 1.2
+    private const val FILE = "sync_state.json"
+    private const val WORK_LEGACY = "smb-upload"
     private const val WORK = "smb-upload-manual"
+
     val pending = MutableLiveData(0)
     val running = MutableLiveData(false)
     val status = MutableLiveData<String?>(null)
+    /** Zvýší se po každé změně – seznam se podle toho obnoví. */
+    val changed = MutableLiveData(0)
+
+    private var sent: MutableSet<String>? = null
+    private var skipped: MutableSet<String>? = null
 
     @Synchronized
-    private fun read(ctx: Context): MutableList<Item> {
+    private fun ensure(ctx: Context) {
+        if (sent != null) return
+        sent = mutableSetOf(); skipped = mutableSetOf()
         val f = ctx.applicationContext.filesDir.resolve(FILE)
-        if (!f.exists()) return mutableListOf()
-        return try {
-            val arr = JSONArray(f.readText())
-            MutableList(arr.length()) { i ->
-                val o = arr.getJSONObject(i)
-                Item(o.getString("uri"), o.getString("name"), o.optString("dir", ""))
-            }
-        } catch (e: Exception) {
-            mutableListOf()
+        if (!f.exists()) return
+        try {
+            val o = JSONObject(f.readText())
+            o.optJSONArray("sent")?.let { a -> for (i in 0 until a.length()) sent!!.add(a.getString(i)) }
+            o.optJSONArray("skip")?.let { a -> for (i in 0 until a.length()) skipped!!.add(a.getString(i)) }
+        } catch (_: Exception) {
         }
     }
 
     @Synchronized
-    private fun write(ctx: Context, list: List<Item>) {
-        val arr = JSONArray()
-        list.forEach { arr.put(JSONObject().put("uri", it.uri).put("name", it.name).put("dir", it.dir)) }
-        ctx.applicationContext.filesDir.resolve(FILE).writeText(arr.toString())
-        pending.postValue(list.size)
+    private fun save(ctx: Context) {
+        val o = JSONObject()
+            .put("sent", JSONArray(sent!!.toList()))
+            .put("skip", JSONArray(skipped!!.toList()))
+        ctx.applicationContext.filesDir.resolve(FILE).writeText(o.toString())
     }
 
     @Synchronized
-    fun add(ctx: Context, item: Item) {
-        val l = read(ctx)
-        l += item
-        write(ctx, l)
+    fun isDone(ctx: Context, uri: Uri): Boolean {
+        ensure(ctx)
+        val k = uri.toString()
+        return k in sent!! || k in skipped!!
     }
 
     @Synchronized
-    fun peek(ctx: Context): Item? = read(ctx).firstOrNull()
-
-    @Synchronized
-    fun remove(ctx: Context, item: Item) {
-        val l = read(ctx)
-        l.remove(item)
-        write(ctx, l)
+    fun markSent(ctx: Context, uri: Uri) {
+        ensure(ctx); sent!!.add(uri.toString()); save(ctx)
     }
 
     @Synchronized
-    fun size(ctx: Context): Int = read(ctx).size
+    fun markSkipped(ctx: Context, uris: Collection<Uri>) {
+        ensure(ctx); uris.forEach { skipped!!.add(it.toString()) }; save(ctx)
+    }
 
-    @Synchronized
+    private fun treeUri(ctx: Context): Uri? {
+        val s = ctx.getSharedPreferences("nastaveni", Context.MODE_PRIVATE).getString("tree", null) ?: return null
+        val uri = Uri.parse(s)
+        val ok = ctx.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
+        return if (ok) uri else null
+    }
+
+    /** Projde složku v telefonu (rekurzivně) a vrátí neodeslané fotky a videa, nejnovější první. */
+    fun scan(ctx: Context): List<Item> {
+        val tree = treeUri(ctx) ?: return emptyList()
+        val out = mutableListOf<Item>()
+        val cols = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED
+        )
+        fun walk(docId: String, rel: String, depth: Int) {
+            if (depth > 8) return
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
+            val c = try {
+                ctx.contentResolver.query(children, cols, null, null, null)
+            } catch (e: Exception) {
+                null
+            } ?: return
+            c.use {
+                while (it.moveToNext()) {
+                    val id = it.getString(0) ?: continue
+                    val name = it.getString(1) ?: continue
+                    val mime = it.getString(2) ?: ""
+                    if (name.startsWith(".")) continue
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        walk(id, if (rel.isEmpty()) name else "$rel/$name", depth + 1)
+                        continue
+                    }
+                    val isImg = mime.startsWith("image/")
+                    val isVid = mime.startsWith("video/")
+                    if (!isImg && !isVid) continue
+                    val size = if (it.isNull(3)) 0L else it.getLong(3)
+                    if (size <= 0L) continue // právě se zapisuje
+                    val uri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+                    if (isDone(ctx, uri)) continue
+                    out += Item(uri, name, rel, size, if (it.isNull(4)) 0L else it.getLong(4), isVid)
+                }
+            }
+        }
+        walk(DocumentsContract.getTreeDocumentId(tree), "", 0)
+        return out.sortedByDescending { it.modified }
+    }
+
+    /** Přepočítá počet neodeslaných (volat mimo hlavní vlákno). */
     fun refresh(ctx: Context) {
-        pending.postValue(read(ctx).size)
-        // zrušit případné automatické pokusy ze starší verze aplikace
+        pending.postValue(scan(ctx).size)
+        changed.postValue((changed.value ?: 0) + 1)
+    }
+
+    fun cancelLegacy(ctx: Context) {
         WorkManager.getInstance(ctx.applicationContext).cancelUniqueWork(WORK_LEGACY)
     }
 
-    /** Odeslání jen na pokyn uživatele – jeden průchod frontou, bez automatického opakování. */
-    fun start(ctx: Context) {
-        if (running.value == true) return
+    /** Odeslání jen na pokyn uživatele: všechny neodeslané, nebo vybrané položky. Bez automatického opakování. */
+    fun start(ctx: Context, uris: List<Uri>? = null) {
         running.value = true
-        val req = OneTimeWorkRequestBuilder<UploadWorker>().build()
+        val data = Data.Builder()
+            .putBoolean("all", uris == null)
+            .putStringArray("uris", (uris ?: emptyList()).map { it.toString() }.toTypedArray())
+            .build()
+        val req = OneTimeWorkRequestBuilder<UploadWorker>().setInputData(data).build()
         WorkManager.getInstance(ctx.applicationContext)
-            .enqueueUniqueWork(WORK, ExistingWorkPolicy.KEEP, req)
+            .enqueueUniqueWork(WORK, ExistingWorkPolicy.APPEND_OR_REPLACE, req)
     }
 }
 
@@ -256,47 +327,46 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
     override fun doWork(): Result {
         val ctx = applicationContext
         try {
-            val total = UploadQueue.size(ctx)
-            if (total == 0) {
-                UploadQueue.status.postValue("Nic k odeslání.")
-                return Result.success()
-            }
             val cfg = ServerSettings.load(ctx)
             if (!cfg.isValid) {
-                UploadQueue.status.postValue("Server není nastavený – soubory zůstávají v telefonu.")
+                SyncStore.status.postValue("Server není nastavený – soubory zůstávají v telefonu.")
+                return Result.success()
+            }
+            val all = inputData.getBoolean("all", false)
+            val wanted = inputData.getStringArray("uris")?.toSet() ?: emptySet()
+            val items = SyncStore.scan(ctx).filter { all || it.uri.toString() in wanted }
+            if (items.isEmpty()) {
+                SyncStore.status.postValue("Nic k odeslání.")
                 return Result.success()
             }
             var done = 0
             Smb.withShare(cfg) { share ->
-                while (true) {
-                    val item = UploadQueue.peek(ctx) ?: break
-                    UploadQueue.status.postValue("Odesílám ${done + 1}/$total: ${item.name}")
-                    val uri = Uri.parse(item.uri)
-                    val input = try {
-                        ctx.contentResolver.openInputStream(uri)
+                for ((i, item) in items.withIndex()) {
+                    if (SyncStore.isDone(ctx, item.uri)) continue
+                    SyncStore.status.postValue("Odesílám ${i + 1}/${items.size}: ${item.name}")
+                    val input: InputStream? = try {
+                        ctx.contentResolver.openInputStream(item.uri)
                     } catch (e: FileNotFoundException) {
                         null
                     } catch (e: SecurityException) {
                         null
                     }
-                    if (input == null) {
-                        // soubor v telefonu už není – vyřadit z fronty
-                        UploadQueue.remove(ctx, item)
-                        continue
-                    }
+                    if (input == null) continue
                     input.use { Smb.upload(share, cfg, item.dir, item.name, it) }
-                    UploadQueue.remove(ctx, item)
-                    if (cfg.deleteAfter) runCatching { DocumentFile.fromSingleUri(ctx, uri)?.delete() }
+                    SyncStore.markSent(ctx, item.uri)
+                    if (cfg.deleteAfter) runCatching { DocumentFile.fromSingleUri(ctx, item.uri)?.delete() }
                     done++
+                    SyncStore.refresh(ctx)
                 }
             }
-            UploadQueue.status.postValue("✔ Odesláno na server: $done")
+            SyncStore.status.postValue("✔ Odesláno na server: $done")
             return Result.success()
         } catch (e: Exception) {
-            UploadQueue.status.postValue(errorText(e))
+            SyncStore.status.postValue(errorText(e))
             return Result.failure()
         } finally {
-            UploadQueue.running.postValue(false)
+            SyncStore.refresh(ctx)
+            SyncStore.running.postValue(false)
         }
     }
 
@@ -313,7 +383,7 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
                 m.contains("ACCESS_DENIED") ->
                     "✘ Přístup odepřen – účet nemá právo zápisu do sdílené složky."
                 m.contains("failed to connect", true) || m.contains("timed out", true) ->
-                    "✘ Server nedostupný – je telefon ve správné síti? Soubory zůstávají ve frontě."
+                    "✘ Server nedostupný – je telefon ve správné síti? Soubory zůstávají v telefonu."
                 else -> "✘ Odeslání selhalo: $m"
             }
         }
