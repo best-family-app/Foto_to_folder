@@ -215,6 +215,10 @@ class MainActivity : ComponentActivity() {
             torchOn = false
             startCamera()
         }
+        folderText.setOnClickListener { toggleTarget() }
+        UploadQueue.pending.observe(this) { updateCount() }
+        UploadQueue.status.observe(this) { msg -> if (msg != null) lastText.text = msg }
+        UploadQueue.refresh(this)
         modePhoto.setOnClickListener { setMode(false) }
         modeVideo.setOnClickListener { setMode(true) }
 
@@ -555,6 +559,7 @@ class MainActivity : ComponentActivity() {
         updateCount()
 
         val name = fileName(Date(), prefs.getString(KEY_PREFIX, "foto")!!.ifBlank { "foto" })
+        val remoteDir = subName()
         val target: DocumentFile
         val out: OutputStream
         try {
@@ -578,6 +583,7 @@ class MainActivity : ComponentActivity() {
                     shots++
                     updateCount()
                     lastText.text = "Uloženo: ${target.name ?: "$name.jpg"}"
+                    queueUpload(target, "$name.jpg", remoteDir)
                     if (prefs.getBoolean(KEY_VIBRATE, true)) vibrate()
                 }
             }
@@ -611,6 +617,7 @@ class MainActivity : ComponentActivity() {
         }
         val prefix = prefs.getString(KEY_PREFIX_VIDEO, "video")!!.ifBlank { "video" }
         val name = fileName(Date(), prefix)
+        val remoteDir = subName()
         val target: DocumentFile
         val pfd: ParcelFileDescriptor
         try {
@@ -654,6 +661,7 @@ class MainActivity : ComponentActivity() {
                         videos++
                         updateCount()
                         lastText.text = "Uloženo: ${target.name ?: "$name.mp4"}"
+                        queueUpload(target, "$name.mp4", remoteDir)
                         if (prefs.getBoolean(KEY_VIBRATE, true)) vibrate()
                     } else {
                         if (err == VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA) runCatching { target.delete() }
@@ -720,14 +728,38 @@ class MainActivity : ComponentActivity() {
 
     // ---------- UI ----------
 
+    private fun toServer() = prefs.getBoolean(KEY_TARGET_SERVER, false)
+
     private fun updateFolderLabel() {
         val tree = treeDir()
         val sub = subName()
-        folderText.text = when {
-            tree == null -> "Složka není vybraná"
-            sub.isEmpty() -> tree.name ?: "Vybraná složka"
-            else -> "${tree.name} / $sub"
+        folderText.text = if (toServer()) {
+            val cfg = ServerSettings.load(this)
+            "⇅ Server  " + (if (sub.isEmpty()) cfg.display else cfg.display + "\\" + sub.replace('/', '\\'))
+        } else {
+            "▣ Telefon  " + when {
+                tree == null -> "složka není vybraná"
+                sub.isEmpty() -> tree.name ?: "vybraná složka"
+                else -> "${tree.name} / $sub"
+            }
         }
+    }
+
+    /** Ťuknutí na horní štítek přepíná, kam se ukládá: jen telefon, nebo telefon + odeslání na server. */
+    private fun toggleTarget() {
+        if (!toServer() && !ServerSettings.load(this).isValid) {
+            Toast.makeText(this, "Nejdřív nastav server", Toast.LENGTH_SHORT).show()
+            showServerSettings()
+            return
+        }
+        prefs.edit().putBoolean(KEY_TARGET_SERVER, !toServer()).apply()
+        updateFolderLabel()
+        lastText.text = if (toServer()) "Ukládá se do telefonu a odesílá na server" else "Ukládá se jen do telefonu"
+    }
+
+    private fun queueUpload(file: DocumentFile, fallbackName: String, remoteDir: String) {
+        if (!toServer()) return
+        UploadQueue.add(this, UploadQueue.Item(file.uri.toString(), file.name ?: fallbackName, remoteDir.replace('/', '\\')))
     }
 
     private fun updateCount() {
@@ -745,6 +777,8 @@ class MainActivity : ComponentActivity() {
         var t = "$shots $photoWord"
         if (videos > 0) t += " · $videos $videoWord"
         if (p > 0) t += " · ukládám $p"
+        val up = UploadQueue.pending.value ?: 0
+        if (up > 0) t += " · ↑$up"
         countText.text = t
     }
 
@@ -814,8 +848,14 @@ class MainActivity : ComponentActivity() {
             setOnClickListener { pickFolder.launch(treeUri()) }
         }
 
-        box.addView(label("Složka: " + (treeDir()?.name ?: "nevybraná")))
+        val serverBtn = Button(this).apply {
+            text = "Síťový server…"
+            setOnClickListener { showServerSettings() }
+        }
+        box.addView(label("Složka v telefonu: " + (treeDir()?.name ?: "nevybraná")))
         box.addView(folderBtn)
+        box.addView(label("Server: " + ServerSettings.load(this).let { if (it.isValid) it.display else "nenastavený" }))
+        box.addView(serverBtn)
         box.addView(label("Podsložka"))
         box.addView(sub)
         box.addView(byDate)
@@ -860,6 +900,87 @@ class MainActivity : ComponentActivity() {
             .show()
     }
 
+    private fun showServerSettings() {
+        val cfg = ServerSettings.load(this)
+        val pad = dp(16)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+        }
+        fun label(t: String) = TextView(this).apply { text = t; setPadding(0, pad, 0, 0) }
+        val address = EditText(this).apply {
+            setText(cfg.address); hint = "\\\\192.168.x.x\\sdileni\\Foto"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        }
+        val domain = EditText(this).apply {
+            setText(cfg.domain); hint = "např. KOPOS (nepovinné)"
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        val user = EditText(this).apply {
+            setText(cfg.user); hint = "uživatel (prázdné = host)"
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        val pass = EditText(this).apply {
+            setText(cfg.password); hint = "heslo"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val wifi = CheckBox(this).apply { text = "Odesílat jen přes Wi-Fi"; isChecked = cfg.wifiOnly }
+        val del = CheckBox(this).apply { text = "Po odeslání smazat z telefonu"; isChecked = cfg.deleteAfter }
+        val note = TextView(this).apply {
+            text = "Soubory se vždy nejdřív uloží do telefonu a pak se odešlou. Když server není dostupný, počkají ve frontě (↑ v počítadle)."
+            setPadding(0, pad, 0, 0); textSize = 13f
+        }
+        box.addView(label("Adresa sdílené složky (SMB)"))
+        box.addView(address)
+        box.addView(label("Doména"))
+        box.addView(domain)
+        box.addView(label("Uživatel"))
+        box.addView(user)
+        box.addView(label("Heslo"))
+        box.addView(pass)
+        box.addView(wifi)
+        box.addView(del)
+        box.addView(note)
+
+        fun current() = ServerCfg(
+            address.text.toString(), domain.text.toString(), user.text.toString(),
+            pass.text.toString(), del.isChecked, wifi.isChecked
+        )
+
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("Síťový server")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Uložit") { _, _ ->
+                ServerSettings.save(this, current())
+                if (ServerSettings.load(this).isValid) {
+                    prefs.edit().putBoolean(KEY_TARGET_SERVER, true).apply()
+                    UploadQueue.schedule(this, replace = true)
+                }
+                updateFolderLabel()
+            }
+            .setNeutralButton("Vyzkoušet", null)
+            .setNegativeButton("Zrušit", null)
+            .show()
+
+        dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { btn ->
+            val c = current()
+            btn.isEnabled = false
+            note.text = "Zkouším připojení k ${c.display}…"
+            ioExecutor.execute {
+                val msg = try {
+                    "✔ " + Smb.test(c)
+                } catch (e: Exception) {
+                    "✘ Nepovedlo se: " + (e.message ?: e.javaClass.simpleName) +
+                        "\nZkontroluj adresu, jméno a heslo a že je telefon ve firemní síti."
+                }
+                runOnUiThread {
+                    btn.isEnabled = true
+                    note.text = msg
+                }
+            }
+        }
+    }
+
     private fun String.safe() = replace(Regex("[\\\\/:*?\"<>|]+"), "_").trim()
 
     companion object {
@@ -880,5 +1001,6 @@ class MainActivity : ComponentActivity() {
         const val KEY_VIDEO_Q = "videoQ"
         const val KEY_AUDIO = "audio"
         const val KEY_VIDEO_MODE = "videoMode"
+        const val KEY_TARGET_SERVER = "targetServer"
     }
 }
