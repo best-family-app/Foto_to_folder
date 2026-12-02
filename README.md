@@ -8,7 +8,7 @@ Android aplikace: živý náhled kamery, každé klepnutí na spoušť (nebo tla
 - **Ostření a expozice** – ťuknutím do náhledu zaostří a změří světlo, posuvník ☀ upraví jas
 - **Blesk** vyp / auto / zap, **Světlo** (svítilna i při videu)
 - **Poměr stran** 4:3 / 16:9, **mřížka** třetin, **přední / zadní** kamera
-- **Odesílání na server** (sdílená složka Windows / SMB) – ťuknutím na horní štítek se přepíná Telefon ⇄ Server; soubory se uloží do telefonu a na pozadí odešlou (fronta, opakování, volitelně jen přes Wi-Fi a smazání po odeslání)
+- **Odesílání na server** (sdílená složka Windows / SMB) – vše se ukládá do složky v telefonu, na server se odesílá jen tlačítkem ⇪ Odeslat (fronta, volitelně jen přes Wi-Fi a smazání po odeslání; při chybě přihlášení se nic neopakuje)
 - **Nastavení**: složka, podsložka (i podle data), začátky názvů, rozlišení fotek, kvalita JPEG, kvalita videa (4K / Full HD / HD / SD), zvuk, vibrace
 
 APK sestavuje GitHub Actions (`.github/workflows/build.yml`) a zveřejní ho v Releases jako `latest` → `FotoDoSlozky.apk`.
