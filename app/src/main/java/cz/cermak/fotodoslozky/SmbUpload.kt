@@ -22,40 +22,108 @@ import com.hierynomus.smbj.SMBClient
 import com.hierynomus.smbj.SmbConfig
 import com.hierynomus.smbj.auth.AuthenticationContext
 import com.hierynomus.smbj.share.DiskShare
+import com.jcraft.jsch.ChannelSftp
+import com.jcraft.jsch.JSch
+import com.jcraft.jsch.SftpException
+import org.apache.commons.net.ftp.FTP
+import org.apache.commons.net.ftp.FTPClient
+import org.apache.commons.net.ftp.FTPReply
+import org.apache.commons.net.ftp.FTPSClient
+import org.apache.commons.net.util.TrustManagerUtils
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.FileNotFoundException
+import java.io.IOException
 import java.io.InputStream
+import java.time.Duration
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-/** Nastavení serveru. Adresa ve tvaru \\server\sdileni\slozka (nebo smb://server/sdileni/slozka). */
+// =====================================================================
+//  Profily serverů
+// =====================================================================
+
+enum class Proto(val label: String, val scheme: String, val defPort: Int, val hint: String) {
+    SMB("SMB – sdílená složka Windows", "smb", 445, "\\\\192.168.x.x\\sdileni\\slozka"),
+    FTP("FTP", "ftp", 21, "192.168.x.x/fotky   (jiný port: 192.168.x.x:2121/fotky)"),
+    FTPS("FTPS – FTP šifrované TLS", "ftps", 21, "server.cz/fotky"),
+    SFTP("SFTP – přes SSH", "sftp", 22, "192.168.x.x/home/uzivatel/fotky");
+
+    companion object {
+        fun of(s: String?) = entries.firstOrNull { it.name == s } ?: SMB
+    }
+}
+
+/**
+ * Jeden cílový server.
+ * Adresa: SMB \\server\sdileni\slozka, ostatní server[:port]/cesta (předpona smb:// ftp:// … je volitelná).
+ */
 data class ServerCfg(
-    val address: String,
-    val domain: String,
-    val user: String,
-    val password: String,
-    val deleteAfter: Boolean,
-    val wifiOnly: Boolean
+    val id: String = UUID.randomUUID().toString(),
+    val name: String = "",
+    val proto: Proto = Proto.SMB,
+    val address: String = "",
+    val domain: String = "",
+    val user: String = "",
+    val password: String = "",
+    val deleteAfter: Boolean = false,
+    val wifiOnly: Boolean = true,
+    val trustAll: Boolean = false,   // FTPS: přijmout i certifikát, který nejde ověřit (self-signed)
+    val hostKey: String = ""         // SFTP: otisk klíče serveru zapamatovaný při prvním spojení
 ) {
     private val parts: List<String>
         get() = address.trim()
-            .removePrefix("smb://").removePrefix("SMB://")
+            .replace(Regex("^[a-zA-Z]+://"), "")
             .trimStart('\\', '/')
             .split('\\', '/')
             .map { it.trim() }
             .filter { it.isNotEmpty() }
 
-    val host get() = parts.getOrNull(0) ?: ""
-    val share get() = parts.getOrNull(1) ?: ""
-    val basePath get() = parts.drop(2).joinToString("\\")
-    val isValid get() = host.isNotEmpty() && share.isNotEmpty()
+    private val hostPort get() = parts.getOrNull(0) ?: ""
+    val host get() = hostPort.substringBefore(':')
+    val port get() = hostPort.substringAfter(':', "").toIntOrNull() ?: proto.defPort
+    val share get() = if (proto == Proto.SMB) parts.getOrNull(1) ?: "" else ""
+    /** Cesta na serveru (SMB uvnitř sdílené složky, oddělovač \; jinak s /). */
+    val basePath get() = if (proto == Proto.SMB) parts.drop(2).joinToString("\\") else parts.drop(1).joinToString("/")
+    val isValid get() = host.isNotEmpty() && (proto != Proto.SMB || share.isNotEmpty())
 
-    /** Pro zobrazení: \\server\sdileni\slozka */
-    val display get() = "\\\\" + listOf(host, share, basePath).filter { it.isNotEmpty() }.joinToString("\\")
+    val display: String
+        get() = when (proto) {
+            Proto.SMB -> "\\\\" + listOf(host, share, basePath).filter { it.isNotEmpty() }.joinToString("\\")
+            else -> proto.scheme + "://" + host + (if (port != proto.defPort) ":$port" else "") +
+                "/" + basePath
+        }
+
+    val title get() = name.ifBlank { display }
+
+    fun toJson(): JSONObject = JSONObject()
+        .put("id", id).put("name", name).put("proto", proto.name).put("address", address)
+        .put("domain", domain).put("user", user).put("password", password)
+        .put("deleteAfter", deleteAfter).put("wifiOnly", wifiOnly)
+        .put("trustAll", trustAll).put("hostKey", hostKey)
+
+    companion object {
+        fun fromJson(o: JSONObject) = ServerCfg(
+            id = o.optString("id").ifEmpty { UUID.randomUUID().toString() },
+            name = o.optString("name"),
+            proto = Proto.of(o.optString("proto")),
+            address = o.optString("address"),
+            domain = o.optString("domain"),
+            user = o.optString("user"),
+            password = o.optString("password"),
+            deleteAfter = o.optBoolean("deleteAfter", false),
+            wifiOnly = o.optBoolean("wifiOnly", true),
+            trustAll = o.optBoolean("trustAll", false),
+            hostKey = o.optString("hostKey")
+        )
+    }
 }
 
+/** Profily serverů v zašifrovaném úložišti telefonu. */
 object ServerSettings {
     private const val FILE = "server"
+    const val LEGACY_ID = "legacy"
     private var cached: SharedPreferences? = null
 
     private fun prefs(ctx: Context): SharedPreferences {
@@ -76,31 +144,114 @@ object ServerSettings {
         return p
     }
 
-    fun load(ctx: Context): ServerCfg {
+    @Synchronized
+    fun all(ctx: Context): List<ServerCfg> {
         val p = prefs(ctx)
-        return ServerCfg(
-            address = p.getString("address", "") ?: "",
-            domain = p.getString("domain", "") ?: "",
-            user = p.getString("user", "") ?: "",
-            password = p.getString("password", "") ?: "",
-            deleteAfter = p.getBoolean("deleteAfter", false),
-            wifiOnly = p.getBoolean("wifiOnly", true)
-        )
+        val raw = p.getString("profiles", null)
+        if (raw == null) {
+            // převod nastavení z verze 1.2–1.4 (jeden SMB server)
+            val addr = p.getString("address", "") ?: ""
+            if (addr.isBlank()) return emptyList()
+            val legacy = ServerCfg(
+                id = LEGACY_ID, name = "Server", proto = Proto.SMB, address = addr,
+                domain = p.getString("domain", "") ?: "", user = p.getString("user", "") ?: "",
+                password = p.getString("password", "") ?: "",
+                deleteAfter = p.getBoolean("deleteAfter", false), wifiOnly = p.getBoolean("wifiOnly", true)
+            )
+            write(ctx, listOf(legacy))
+            p.edit().putString("active", LEGACY_ID).apply()
+            return listOf(legacy)
+        }
+        return try {
+            val a = JSONArray(raw)
+            List(a.length()) { ServerCfg.fromJson(a.getJSONObject(it)) }
+        } catch (e: Exception) {
+            emptyList()
+        }
     }
 
-    fun save(ctx: Context, c: ServerCfg) {
-        prefs(ctx).edit()
-            .putString("address", c.address.trim())
-            .putString("domain", c.domain.trim())
-            .putString("user", c.user.trim())
-            .putString("password", c.password)
-            .putBoolean("deleteAfter", c.deleteAfter)
-            .putBoolean("wifiOnly", c.wifiOnly)
-            .apply()
+    private fun write(ctx: Context, list: List<ServerCfg>) {
+        val a = JSONArray()
+        list.forEach { a.put(it.toJson()) }
+        prefs(ctx).edit().putString("profiles", a.toString()).apply()
     }
+
+    @Synchronized
+    fun save(ctx: Context, cfg: ServerCfg) {
+        val l = all(ctx).toMutableList()
+        val i = l.indexOfFirst { it.id == cfg.id }
+        if (i >= 0) l[i] = cfg else l += cfg
+        write(ctx, l)
+    }
+
+    @Synchronized
+    fun delete(ctx: Context, id: String) {
+        write(ctx, all(ctx).filter { it.id != id })
+        if (activeId(ctx) == id) setActive(ctx, all(ctx).firstOrNull()?.id)
+    }
+
+    fun activeId(ctx: Context): String? = prefs(ctx).getString("active", null)
+
+    fun setActive(ctx: Context, id: String?) {
+        prefs(ctx).edit().putString("active", id).apply()
+    }
+
+    fun active(ctx: Context): ServerCfg? {
+        val l = all(ctx)
+        val id = activeId(ctx)
+        return l.firstOrNull { it.id == id } ?: l.firstOrNull()
+    }
+
+    fun byId(ctx: Context, id: String?): ServerCfg? = all(ctx).firstOrNull { it.id == id }
+
+    /** Aktivní server, nebo prázdný (neplatný) profil. */
+    fun load(ctx: Context): ServerCfg = active(ctx) ?: ServerCfg(id = "")
 }
 
-/** Práce se sdílenou složkou Windows (SMB 2/3). */
+// =====================================================================
+//  Přenos: SMB / FTP / FTPS / SFTP
+// =====================================================================
+
+/** Otevřené spojení se serverem. Cesty v [subDir] používají „/“. */
+interface Uploader {
+    /** Nahraje soubor (nejdřív jako .part, pak přejmenuje; při shodě názvu přidá (1), (2)…). Vrací konečný název. */
+    fun upload(subDir: String, fileName: String, input: InputStream): String
+    /** Vytvoří cílovou složku, zapíše a smaže zkušební soubor. */
+    fun probe()
+}
+
+object Transfer {
+
+    /** Otevře spojení podle typu serveru, předá [Uploader] a vše zase zavře. */
+    fun <T> open(ctx: Context, cfg: ServerCfg, block: (Uploader) -> T): T {
+        require(cfg.isValid) { "Chybí adresa serveru" }
+        return when (cfg.proto) {
+            Proto.SMB -> Smb.open(cfg, block)
+            Proto.FTP, Proto.FTPS -> Ftp.open(cfg, block)
+            Proto.SFTP -> Sftp.open(ctx, cfg, block)
+        }
+    }
+
+    /** Test spojení a zápisu. U SFTP vrací i otisk klíče serveru (uloží se s profilem). */
+    fun test(ctx: Context, cfg: ServerCfg): Pair<String, String?> {
+        var key: String? = null
+        open(ctx, cfg) { up ->
+            up.probe()
+            if (up is Sftp.Up) key = up.fingerprint
+        }
+        val extra = if (key != null) "\nOtisk klíče serveru: $key" else ""
+        return "Připojeno k ${cfg.display}, zápis funguje.$extra" to key
+    }
+
+    fun splitName(fileName: String): Pair<String, String> {
+        val dot = fileName.lastIndexOf('.')
+        return if (dot > 0) fileName.substring(0, dot) to fileName.substring(dot) else fileName to ""
+    }
+
+    fun parts(vararg p: String) = p.flatMap { it.split('\\', '/') }.filter { it.isNotEmpty() }
+}
+
+/** Sdílená složka Windows (SMB 2/3). */
 object Smb {
 
     private fun client() = SMBClient(
@@ -111,18 +262,18 @@ object Smb {
             .build()
     )
 
-    /** Otevře spojení, předá sdílenou složku a vše zase zavře. */
-    fun <T> withShare(cfg: ServerCfg, block: (DiskShare) -> T): T {
-        require(cfg.isValid) { "Chybí adresa ve tvaru \\\\server\\sdílená_složka" }
+    private fun join(vararg p: String) = Transfer.parts(*p).joinToString("\\")
+
+    fun <T> open(cfg: ServerCfg, block: (Uploader) -> T): T {
         return client().use { c ->
-            c.connect(cfg.host).use { conn ->
+            c.connect(cfg.host, cfg.port).use { conn ->
                 val auth = if (cfg.user.isEmpty()) AuthenticationContext.anonymous()
                 else AuthenticationContext(cfg.user, cfg.password.toCharArray(), cfg.domain.ifEmpty { null })
                 val session = conn.authenticate(auth)
                 try {
                     val share = session.connectShare(cfg.share) as? DiskShare
                         ?: throw IllegalStateException("${cfg.share} není sdílená složka")
-                    share.use { block(it) }
+                    share.use { block(Up(share, cfg)) }
                 } finally {
                     runCatching { session.close() }
                 }
@@ -130,62 +281,224 @@ object Smb {
         }
     }
 
-    private fun join(vararg p: String) = p.flatMap { it.split('\\', '/') }.filter { it.isNotEmpty() }.joinToString("\\")
-
-    fun ensureDirs(share: DiskShare, path: String) {
+    private fun ensureDirs(share: DiskShare, path: String) {
         var cur = ""
-        for (part in path.split('\\').filter { it.isNotEmpty() }) {
+        for (part in Transfer.parts(path)) {
             cur = if (cur.isEmpty()) part else "$cur\\$part"
             if (!share.folderExists(cur)) share.mkdir(cur)
         }
     }
 
-    /** Nahraje soubor; nejdřív jako .part, po dokončení přejmenuje (při shodě názvu přidá (1), (2)…). */
-    fun upload(share: DiskShare, cfg: ServerCfg, subDir: String, fileName: String, input: InputStream): String {
-        val dir = join(cfg.basePath, subDir)
-        ensureDirs(share, dir)
-        val tmp = join(dir, "$fileName.part")
-        val dot = fileName.lastIndexOf('.')
-        val base = if (dot > 0) fileName.substring(0, dot) else fileName
-        val ext = if (dot > 0) fileName.substring(dot) else ""
-        var finalName = fileName
-        var n = 1
-        while (share.fileExists(join(dir, finalName))) finalName = "$base ($n)$ext".also { n++ }
-
-        share.openFile(
-            tmp,
-            setOf(AccessMask.GENERIC_WRITE, AccessMask.DELETE),
-            null,
-            SMB2ShareAccess.ALL,
-            SMB2CreateDisposition.FILE_OVERWRITE_IF,
-            null
-        ).use { f ->
-            f.outputStream.use { out -> input.copyTo(out, 1 shl 16) }
-            f.rename(join(dir, finalName))
+    private class Up(val share: DiskShare, val cfg: ServerCfg) : Uploader {
+        override fun upload(subDir: String, fileName: String, input: InputStream): String {
+            val dir = join(cfg.basePath, subDir)
+            ensureDirs(share, dir)
+            val (base, ext) = Transfer.splitName(fileName)
+            var finalName = fileName
+            var n = 1
+            while (share.fileExists(join(dir, finalName))) finalName = "$base ($n)$ext".also { n++ }
+            share.openFile(
+                join(dir, "$fileName.part"),
+                setOf(AccessMask.GENERIC_WRITE, AccessMask.DELETE),
+                null,
+                SMB2ShareAccess.ALL,
+                SMB2CreateDisposition.FILE_OVERWRITE_IF,
+                null
+            ).use { f ->
+                f.outputStream.use { out -> input.copyTo(out, 1 shl 16) }
+                f.rename(join(dir, finalName))
+            }
+            return finalName
         }
-        return finalName
-    }
 
-    /** Test: připojení, vytvoření cílové složky a zkušební zápis. */
-    fun test(cfg: ServerCfg): String = withShare(cfg) { share ->
-        ensureDirs(share, cfg.basePath)
-        val probe = join(cfg.basePath, ".foto_do_slozky_test")
-        share.openFile(
-            probe,
-            setOf(AccessMask.GENERIC_WRITE, AccessMask.DELETE),
-            null,
-            SMB2ShareAccess.ALL,
-            SMB2CreateDisposition.FILE_OVERWRITE_IF,
-            null
-        ).use { it.outputStream.use { o -> o.write("ok".toByteArray()) } }
-        share.rm(probe)
-        "Připojeno k ${cfg.display}, zápis funguje."
+        override fun probe() {
+            ensureDirs(share, cfg.basePath)
+            val p = join(cfg.basePath, ".foto_do_slozky_test")
+            share.openFile(
+                p, setOf(AccessMask.GENERIC_WRITE, AccessMask.DELETE), null,
+                SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OVERWRITE_IF, null
+            ).use { it.outputStream.use { o -> o.write("ok".toByteArray()) } }
+            share.rm(p)
+        }
     }
 }
 
+/** FTP a FTPS (explicitní TLS). Pasivní režim, binární přenos, UTF-8 názvy. */
+object Ftp {
+
+    fun <T> open(cfg: ServerCfg, block: (Uploader) -> T): T {
+        val c: FTPClient = if (cfg.proto == Proto.FTPS) FTPSClient(false).apply {
+            if (cfg.trustAll) setTrustManager(TrustManagerUtils.getAcceptAllTrustManager())
+        } else FTPClient()
+        c.controlEncoding = "UTF-8"
+        c.setConnectTimeout(20_000)
+        c.setDefaultTimeout(60_000)
+        try {
+            c.connect(cfg.host, cfg.port)
+            if (!FTPReply.isPositiveCompletion(c.replyCode)) throw IOException("FTP server odmítl spojení: ${c.replyString.trim()}")
+            c.soTimeout = 60_000
+            val user = cfg.user.ifEmpty { "anonymous" }
+            val pass = if (cfg.user.isEmpty()) "foto@" else cfg.password
+            if (!c.login(user, pass)) throw IOException("FTP přihlášení: ${c.replyString.trim()}")
+            if (c is FTPSClient) {
+                c.execPBSZ(0)
+                c.execPROT("P")
+            }
+            runCatching { c.sendCommand("OPTS UTF8 ON") }
+            c.enterLocalPassiveMode()
+            c.setFileType(FTP.BINARY_FILE_TYPE)
+            c.setControlKeepAliveTimeout(Duration.ofSeconds(30))
+            return block(Up(c, cfg))
+        } finally {
+            runCatching { if (c.isConnected) c.logout() }
+            runCatching { if (c.isConnected) c.disconnect() }
+        }
+    }
+
+    private class Up(val c: FTPClient, val cfg: ServerCfg) : Uploader {
+        private val home: String = c.printWorkingDirectory() ?: "/"
+
+        /** Cesta z adresy se bere od kořene serveru; bez cesty = domovská složka po přihlášení. */
+        private fun dirPath(subDir: String): String {
+            val root = if (cfg.basePath.isEmpty()) home.trimEnd('/') else ""
+            return root + "/" + Transfer.parts(cfg.basePath, subDir).joinToString("/")
+        }
+
+        private fun ensureDirs(path: String) {
+            if (c.changeWorkingDirectory(path)) return
+            var cur = if (path.startsWith("/")) "" else "."
+            for (part in Transfer.parts(path)) {
+                cur = "$cur/$part"
+                if (!c.changeWorkingDirectory(cur)) {
+                    if (!c.makeDirectory(cur)) throw IOException("Složku $cur nelze vytvořit: ${c.replyString.trim()}")
+                }
+            }
+            if (!c.changeWorkingDirectory(path)) throw IOException("Složka $path není dostupná: ${c.replyString.trim()}")
+        }
+
+        override fun upload(subDir: String, fileName: String, input: InputStream): String {
+            val dir = dirPath(subDir)
+            ensureDirs(dir)
+            val existing = (c.listNames() ?: emptyArray()).map { it.substringAfterLast('/') }.toSet()
+            val (base, ext) = Transfer.splitName(fileName)
+            var finalName = fileName
+            var n = 1
+            while (finalName in existing) finalName = "$base ($n)$ext".also { n++ }
+            val tmp = "$fileName.part"
+            if (!c.storeFile(tmp, input)) throw IOException("Zápis $fileName selhal: ${c.replyString.trim()}")
+            if (!c.rename(tmp, finalName)) throw IOException("Přejmenování $fileName selhalo: ${c.replyString.trim()}")
+            return finalName
+        }
+
+        override fun probe() {
+            ensureDirs(dirPath(""))
+            val name = ".foto_do_slozky_test"
+            if (!c.storeFile(name, ByteArrayInputStream("ok".toByteArray())))
+                throw IOException("Zkušební zápis selhal: ${c.replyString.trim()}")
+            c.deleteFile(name)
+        }
+    }
+}
+
+/** SFTP přes SSH. Klíč serveru se při prvním spojení zapamatuje a pak se kontroluje. */
+object Sftp {
+
+    fun <T> open(ctx: Context, cfg: ServerCfg, block: (Uploader) -> T): T {
+        val jsch = JSch()
+        val session = jsch.getSession(cfg.user.ifEmpty { "anonymous" }, cfg.host, cfg.port)
+        session.setPassword(cfg.password)
+        session.setConfig("StrictHostKeyChecking", "no")
+        session.setConfig("PreferredAuthentications", "password,keyboard-interactive")
+        session.setUserInfo(object : com.jcraft.jsch.UserInfo, com.jcraft.jsch.UIKeyboardInteractive {
+            override fun getPassphrase(): String? = null
+            override fun getPassword(): String = cfg.password
+            override fun promptPassword(message: String?) = true
+            override fun promptPassphrase(message: String?) = false
+            override fun promptYesNo(message: String?) = false
+            override fun showMessage(message: String?) {}
+            override fun promptKeyboardInteractive(
+                destination: String?, name: String?, instruction: String?,
+                prompt: Array<out String>?, echo: BooleanArray?
+            ): Array<String> = Array(prompt?.size ?: 0) { cfg.password }
+        })
+        session.timeout = 60_000
+        try {
+            session.connect(20_000)
+            val fp = session.hostKey.getFingerPrint(jsch)
+            if (cfg.hostKey.isNotEmpty() && cfg.hostKey != fp) {
+                throw IOException(
+                    "Klíč serveru se změnil (očekáván ${cfg.hostKey}, server poslal $fp). " +
+                        "Pokud jde o stejný server (např. reinstalace), smaž a znovu ulož profil."
+                )
+            }
+            if (cfg.hostKey.isEmpty() && cfg.id.isNotEmpty() && ServerSettings.byId(ctx, cfg.id) != null) {
+                ServerSettings.save(ctx, cfg.copy(hostKey = fp))   // důvěra při prvním spojení
+            }
+            val ch = session.openChannel("sftp") as ChannelSftp
+            ch.connect(20_000)
+            try {
+                return block(Up(ch, cfg, fp))
+            } finally {
+                runCatching { ch.disconnect() }
+            }
+        } finally {
+            runCatching { session.disconnect() }
+        }
+    }
+
+    class Up(private val ch: ChannelSftp, private val cfg: ServerCfg, val fingerprint: String) : Uploader {
+        private val home: String = ch.home
+
+        /** Cesta z adresy se bere od kořene serveru; bez cesty = domovská složka uživatele. */
+        private fun dirPath(subDir: String): String {
+            val root = if (cfg.basePath.isEmpty()) home.trimEnd('/') else ""
+            return root + "/" + Transfer.parts(cfg.basePath, subDir).joinToString("/")
+        }
+
+        private fun exists(path: String): Boolean = try {
+            ch.stat(path); true
+        } catch (e: SftpException) {
+            false
+        }
+
+        private fun ensureDirs(path: String) {
+            var cur = if (path.startsWith("/")) "" else "."
+            for (part in Transfer.parts(path)) {
+                cur = "$cur/$part"
+                if (!exists(cur)) ch.mkdir(cur)
+            }
+        }
+
+        override fun upload(subDir: String, fileName: String, input: InputStream): String {
+            val dir = dirPath(subDir)
+            ensureDirs(dir)
+            val (base, ext) = Transfer.splitName(fileName)
+            var finalName = fileName
+            var n = 1
+            while (exists("$dir/$finalName")) finalName = "$base ($n)$ext".also { n++ }
+            val tmp = "$dir/$fileName.part"
+            ch.put(input, tmp, ChannelSftp.OVERWRITE)
+            ch.rename(tmp, "$dir/$finalName")
+            return finalName
+        }
+
+        override fun probe() {
+            val dir = dirPath("")
+            ensureDirs(dir)
+            val p = "$dir/.foto_do_slozky_test"
+            ch.put(ByteArrayInputStream("ok".toByteArray()), p, ChannelSftp.OVERWRITE)
+            ch.rm(p)
+        }
+    }
+}
+
+// =====================================================================
+//  Stav synchronizace a odesílání
+// =====================================================================
+
 /**
- * Stav synchronizace: neodeslané = všechny fotky a videa ve vybrané složce v telefonu (i v podsložkách),
- * které ještě nebyly odeslány ani ručně zrušeny.
+ * Neodeslané = všechny fotky a videa ve vybrané složce v telefonu (i v podsložkách),
+ * které na daný server ještě nebyly odeslány ani pro něj nebyly zrušeny. Stav se vede zvlášť pro každý server.
  */
 object SyncStore {
     data class Item(
@@ -207,46 +520,75 @@ object SyncStore {
     /** Zvýší se po každé změně – seznam se podle toho obnoví. */
     val changed = MutableLiveData(0)
 
-    private var sent: MutableSet<String>? = null
-    private var skipped: MutableSet<String>? = null
+    private class State(val sent: MutableSet<String> = mutableSetOf(), val skip: MutableSet<String> = mutableSetOf())
+
+    private var state: MutableMap<String, State>? = null
 
     @Synchronized
-    private fun ensure(ctx: Context) {
-        if (sent != null) return
-        sent = mutableSetOf(); skipped = mutableSetOf()
+    private fun ensure(ctx: Context): MutableMap<String, State> {
+        state?.let { return it }
+        val m = mutableMapOf<String, State>()
         val f = ctx.applicationContext.filesDir.resolve(FILE)
-        if (!f.exists()) return
-        try {
+        if (f.exists()) try {
             val o = JSONObject(f.readText())
-            o.optJSONArray("sent")?.let { a -> for (i in 0 until a.length()) sent!!.add(a.getString(i)) }
-            o.optJSONArray("skip")?.let { a -> for (i in 0 until a.length()) skipped!!.add(a.getString(i)) }
+            fun arr(a: JSONArray?, into: MutableSet<String>) {
+                if (a != null) for (i in 0 until a.length()) into.add(a.getString(i))
+            }
+            val p = o.optJSONObject("p")
+            if (p != null) {
+                for (k in p.keys()) {
+                    val s = State()
+                    arr(p.getJSONObject(k).optJSONArray("sent"), s.sent)
+                    arr(p.getJSONObject(k).optJSONArray("skip"), s.skip)
+                    m[k] = s
+                }
+            } else {
+                // formát verze 1.4 – jeden server
+                val s = State()
+                arr(o.optJSONArray("sent"), s.sent)
+                arr(o.optJSONArray("skip"), s.skip)
+                m[ServerSettings.LEGACY_ID] = s
+            }
         } catch (_: Exception) {
         }
+        state = m
+        return m
     }
 
     @Synchronized
     private fun save(ctx: Context) {
-        val o = JSONObject()
-            .put("sent", JSONArray(sent!!.toList()))
-            .put("skip", JSONArray(skipped!!.toList()))
-        ctx.applicationContext.filesDir.resolve(FILE).writeText(o.toString())
+        val p = JSONObject()
+        ensure(ctx).forEach { (k, s) ->
+            p.put(k, JSONObject().put("sent", JSONArray(s.sent.toList())).put("skip", JSONArray(s.skip.toList())))
+        }
+        ctx.applicationContext.filesDir.resolve(FILE).writeText(JSONObject().put("v", 2).put("p", p).toString())
     }
 
     @Synchronized
-    fun isDone(ctx: Context, uri: Uri): Boolean {
-        ensure(ctx)
+    private fun of(ctx: Context, profileId: String) = ensure(ctx).getOrPut(profileId) { State() }
+
+    @Synchronized
+    fun isDone(ctx: Context, profileId: String, uri: Uri): Boolean {
+        val s = of(ctx, profileId)
         val k = uri.toString()
-        return k in sent!! || k in skipped!!
+        return k in s.sent || k in s.skip
     }
 
     @Synchronized
-    fun markSent(ctx: Context, uri: Uri) {
-        ensure(ctx); sent!!.add(uri.toString()); save(ctx)
+    fun markSent(ctx: Context, profileId: String, uri: Uri) {
+        of(ctx, profileId).sent.add(uri.toString()); save(ctx)
     }
 
     @Synchronized
-    fun markSkipped(ctx: Context, uris: Collection<Uri>) {
-        ensure(ctx); uris.forEach { skipped!!.add(it.toString()) }; save(ctx)
+    fun markSkipped(ctx: Context, profileId: String, uris: Collection<Uri>) {
+        val s = of(ctx, profileId)
+        uris.forEach { s.skip.add(it.toString()) }
+        save(ctx)
+    }
+
+    @Synchronized
+    fun forget(ctx: Context, profileId: String) {
+        ensure(ctx).remove(profileId); save(ctx)
     }
 
     private fun treeUri(ctx: Context): Uri? {
@@ -256,8 +598,9 @@ object SyncStore {
         return if (ok) uri else null
     }
 
-    /** Projde složku v telefonu (rekurzivně) a vrátí neodeslané fotky a videa, nejnovější první. */
-    fun scan(ctx: Context): List<Item> {
+    /** Projde složku v telefonu (rekurzivně) a vrátí soubory neodeslané na daný server, nejnovější první. */
+    fun scan(ctx: Context, profileId: String?): List<Item> {
+        if (profileId.isNullOrEmpty()) return emptyList()
         val tree = treeUri(ctx) ?: return emptyList()
         val out = mutableListOf<Item>()
         val cols = arrayOf(
@@ -291,7 +634,7 @@ object SyncStore {
                     val size = if (it.isNull(3)) 0L else it.getLong(3)
                     if (size <= 0L) continue // právě se zapisuje
                     val uri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
-                    if (isDone(ctx, uri)) continue
+                    if (isDone(ctx, profileId, uri)) continue
                     out += Item(uri, name, rel, size, if (it.isNull(4)) 0L else it.getLong(4), isVid)
                 }
             }
@@ -300,9 +643,10 @@ object SyncStore {
         return out.sortedByDescending { it.modified }
     }
 
-    /** Přepočítá počet neodeslaných (volat mimo hlavní vlákno). */
+    /** Přepočítá počet neodeslaných na aktivní server (volat mimo hlavní vlákno). */
     fun refresh(ctx: Context) {
-        pending.postValue(scan(ctx).size)
+        val active = ServerSettings.active(ctx)
+        pending.postValue(if (active == null) 0 else scan(ctx, active.id).size)
         changed.postValue((changed.value ?: 0) + 1)
     }
 
@@ -311,9 +655,10 @@ object SyncStore {
     }
 
     /** Odeslání jen na pokyn uživatele: všechny neodeslané, nebo vybrané položky. Bez automatického opakování. */
-    fun start(ctx: Context, uris: List<Uri>? = null) {
+    fun start(ctx: Context, profileId: String, uris: List<Uri>? = null) {
         running.value = true
         val data = Data.Builder()
+            .putString("profile", profileId)
             .putBoolean("all", uris == null)
             .putStringArray("uris", (uris ?: emptyList()).map { it.toString() }.toTypedArray())
             .build()
@@ -327,23 +672,23 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
     override fun doWork(): Result {
         val ctx = applicationContext
         try {
-            val cfg = ServerSettings.load(ctx)
-            if (!cfg.isValid) {
+            val cfg = ServerSettings.byId(ctx, inputData.getString("profile"))
+            if (cfg == null || !cfg.isValid) {
                 SyncStore.status.postValue("Server není nastavený – soubory zůstávají v telefonu.")
                 return Result.success()
             }
             val all = inputData.getBoolean("all", false)
             val wanted = inputData.getStringArray("uris")?.toSet() ?: emptySet()
-            val items = SyncStore.scan(ctx).filter { all || it.uri.toString() in wanted }
+            val items = SyncStore.scan(ctx, cfg.id).filter { all || it.uri.toString() in wanted }
             if (items.isEmpty()) {
                 SyncStore.status.postValue("Nic k odeslání.")
                 return Result.success()
             }
             var done = 0
-            Smb.withShare(cfg) { share ->
+            Transfer.open(ctx, cfg) { up ->
                 for ((i, item) in items.withIndex()) {
-                    if (SyncStore.isDone(ctx, item.uri)) continue
-                    SyncStore.status.postValue("Odesílám ${i + 1}/${items.size}: ${item.name}")
+                    if (SyncStore.isDone(ctx, cfg.id, item.uri)) continue
+                    SyncStore.status.postValue("${cfg.title}: odesílám ${i + 1}/${items.size} – ${item.name}")
                     val input: InputStream? = try {
                         ctx.contentResolver.openInputStream(item.uri)
                     } catch (e: FileNotFoundException) {
@@ -352,14 +697,14 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
                         null
                     }
                     if (input == null) continue
-                    input.use { Smb.upload(share, cfg, item.dir, item.name, it) }
-                    SyncStore.markSent(ctx, item.uri)
+                    input.use { up.upload(item.dir, item.name, it) }
+                    SyncStore.markSent(ctx, cfg.id, item.uri)
                     if (cfg.deleteAfter) runCatching { DocumentFile.fromSingleUri(ctx, item.uri)?.delete() }
                     done++
                     SyncStore.refresh(ctx)
                 }
             }
-            SyncStore.status.postValue("✔ Odesláno na server: $done")
+            SyncStore.status.postValue("✔ ${cfg.title}: odesláno $done")
             return Result.success()
         } catch (e: Exception) {
             SyncStore.status.postValue(errorText(e))
@@ -372,18 +717,23 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
 
     companion object {
         /** Srozumitelná hláška; u chyb přihlášení výslovně varovat před dalšími pokusy. */
-        fun errorText(e: Exception): String {
+        fun errorText(e: Throwable): String {
             val m = e.message ?: e.javaClass.simpleName
             return when {
                 m.contains("ACCOUNT_LOCKED") || m.contains("0xc0000234", true) ->
                     "✘ Účet je zamčený (příliš mnoho chybných pokusů). Počkej na odemčení nebo kontaktuj IT."
                 m.contains("LOGON_FAILURE") || m.contains("WRONG_PASSWORD") || m.contains("PASSWORD_EXPIRED") ||
-                    m.contains("ACCOUNT_DISABLED") || m.contains("Authentication failed") ->
-                    "✘ Přihlášení odmítnuto – zkontroluj doménu, jméno a heslo (ne PIN). Opakované pokusy mohou účet zamknout."
-                m.contains("ACCESS_DENIED") ->
-                    "✘ Přístup odepřen – účet nemá právo zápisu do sdílené složky."
-                m.contains("failed to connect", true) || m.contains("timed out", true) ->
-                    "✘ Server nedostupný – je telefon ve správné síti? Soubory zůstávají v telefonu."
+                    m.contains("ACCOUNT_DISABLED") || m.contains("Authentication failed") ||
+                    m.contains("Auth fail", true) || m.contains("přihlášení: 530") || m.contains(" 530 ") ->
+                    "✘ Přihlášení odmítnuto – zkontroluj jméno a heslo (ne PIN). Opakované pokusy mohou účet zamknout."
+                m.contains("Klíč serveru se změnil") -> "✘ $m"
+                m.contains("ACCESS_DENIED") || m.contains("Permission denied", true) || m.contains(": 550") ->
+                    "✘ Přístup odepřen – účet nemá právo zápisu do cílové složky. ($m)"
+                m.contains("certificate", true) || m.contains("SSLHandshake", true) || m.contains("CertPath", true) ->
+                    "✘ Certifikát serveru nejde ověřit. Pokud serveru věříš, zapni u profilu „Přijmout neověřený certifikát“."
+                m.contains("failed to connect", true) || m.contains("timed out", true) || m.contains("timeout", true) ||
+                    m.contains("refused", true) || m.contains("UnknownHost", true) || m.contains("unreachable", true) ->
+                    "✘ Server nedostupný – je telefon ve správné síti? Soubory zůstávají v telefonu. ($m)"
                 else -> "✘ Odeslání selhalo: $m"
             }
         }

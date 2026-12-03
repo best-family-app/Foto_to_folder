@@ -748,7 +748,7 @@ class MainActivity : ComponentActivity() {
             sub.isEmpty() -> tree.name ?: "Vybraná složka"
             else -> "${tree.name} / $sub"
         }
-        serverReady = ServerSettings.load(this).isValid
+        serverReady = ServerSettings.active(this)?.isValid == true
         updateUploadBtn()
     }
 
@@ -801,6 +801,13 @@ class MainActivity : ComponentActivity() {
     /** Seznam neodeslaných souborů: odeslat / zrušit jednotlivě nebo vše. */
     @SuppressLint("NewApi")
     private fun showSyncList() {
+        val profiles = ServerSettings.all(this).filter { it.isValid }
+        var target = ServerSettings.active(this)?.takeIf { it.isValid } ?: profiles.firstOrNull()
+        if (target == null) {
+            Toast.makeText(this, "Nejdřív nastav server", Toast.LENGTH_SHORT).show()
+            showServerSettings()
+            return
+        }
         val items = mutableListOf<SyncStore.Item>()
         val sending = mutableSetOf<String>()
         val thumbs = android.util.LruCache<String, android.graphics.Bitmap>(120)
@@ -832,7 +839,7 @@ class MainActivity : ComponentActivity() {
 
         fun reload() {
             ioExecutor.execute {
-                val list = SyncStore.scan(this)
+                val list = SyncStore.scan(this, target!!.id)
                 runOnUiThread {
                     items.clear(); items.addAll(list)
                     sending.retainAll(list.map { it.uri.toString() }.toSet())
@@ -902,10 +909,10 @@ class MainActivity : ComponentActivity() {
                     if (!canSend()) return@setOnClickListener
                     sending += key
                     notifyDataSetChanged()
-                    SyncStore.start(this@MainActivity, listOf(item.uri))
+                    SyncStore.start(this@MainActivity, target!!.id, listOf(item.uri))
                 }
                 h.skip.setOnClickListener {
-                    SyncStore.markSkipped(this@MainActivity, listOf(item.uri))
+                    SyncStore.markSkipped(this@MainActivity, target!!.id, listOf(item.uri))
                     items.remove(item)
                     updateHeader()
                     notifyDataSetChanged()
@@ -931,9 +938,36 @@ class MainActivity : ComponentActivity() {
 
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(header)
-            addView(listView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(420)))
         }
+        if (profiles.size > 1) {
+            // výběr cílového serveru
+            val pick = Spinner(this).apply {
+                adapter = ArrayAdapter(
+                    this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
+                    profiles.map { "Cíl: " + it.title + " (" + it.proto.name + ")" }
+                )
+                setSelection(profiles.indexOfFirst { it.id == target!!.id }.coerceAtLeast(0))
+                setPadding(dp(16), dp(4), dp(16), 0)
+                onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+                    override fun onItemSelected(p: android.widget.AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                        val t = profiles[pos]
+                        if (t.id == target!!.id) return
+                        target = t
+                        ServerSettings.setActive(this@MainActivity, t.id)
+                        sending.clear()
+                        header.text = "Načítám…"
+                        reload()
+                        refreshPending()
+                    }
+                    override fun onNothingSelected(p: android.widget.AdapterView<*>?) {}
+                }
+            }
+            box.addView(pick)
+        } else {
+            header.text = "Cíl: ${target!!.title} – načítám…"
+        }
+        box.addView(header)
+        box.addView(listView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(420)))
 
         val dlg = AlertDialog.Builder(this)
             .setTitle("K odeslání na server")
@@ -947,14 +981,14 @@ class MainActivity : ComponentActivity() {
             if (items.isEmpty() || !canSend()) return@setOnClickListener
             items.forEach { sending += it.uri.toString() }
             adapter.notifyDataSetChanged()
-            SyncStore.start(this)
+            SyncStore.start(this, target!!.id)
         }
         dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
             if (items.isEmpty()) return@setOnClickListener
             AlertDialog.Builder(this)
                 .setMessage("Zrušit odeslání všech ${items.size} souborů? V telefonu zůstanou, jen se už nebudou nabízet k odeslání.")
                 .setPositiveButton("Zrušit vše") { _, _ ->
-                    SyncStore.markSkipped(this, items.map { it.uri })
+                    SyncStore.markSkipped(this, target!!.id, items.map { it.uri })
                     items.clear()
                     updateHeader()
                     adapter.notifyDataSetChanged()
@@ -1056,12 +1090,12 @@ class MainActivity : ComponentActivity() {
         }
 
         val serverBtn = Button(this).apply {
-            text = "Síťový server…"
             setOnClickListener { showServerSettings() }
+            text = "Servery…"
         }
         box.addView(label("Složka v telefonu: " + (treeDir()?.name ?: "nevybraná")))
         box.addView(folderBtn)
-        box.addView(label("Server: " + ServerSettings.load(this).let { if (it.isValid) it.display else "nenastavený" }))
+        box.addView(label("Server: " + (ServerSettings.active(this)?.let { it.title + " (" + it.proto.name + ")" } ?: "nenastavený")))
         box.addView(serverBtn)
         box.addView(label("Podsložka"))
         box.addView(sub)
@@ -1107,29 +1141,76 @@ class MainActivity : ComponentActivity() {
             .show()
     }
 
+    /** Seznam serverových profilů: výběr aktivního, úprava, přidání. */
     private fun showServerSettings() {
-        val cfg = ServerSettings.load(this)
+        val list = ServerSettings.all(this)
+        if (list.isEmpty()) {
+            editServer(null)
+            return
+        }
+        val activeId = ServerSettings.active(this)?.id
+        val labels = list.map { (if (it.id == activeId) "● " else "○ ") + it.title + "\n   " + it.proto.name + " · " + it.display }
+        AlertDialog.Builder(this)
+            .setTitle("Servery (● = aktivní)")
+            .setItems(labels.toTypedArray()) { _, i ->
+                val c = list[i]
+                AlertDialog.Builder(this)
+                    .setTitle(c.title)
+                    .setItems(arrayOf("Nastavit jako aktivní", "Upravit…")) { _, which ->
+                        if (which == 0) {
+                            ServerSettings.setActive(this, c.id)
+                            updateFolderLabel()
+                            refreshPending()
+                            lastText.text = "Aktivní server: ${c.title}"
+                        } else editServer(c)
+                    }
+                    .show()
+            }
+            .setPositiveButton("Přidat server…") { _, _ -> editServer(null) }
+            .setNegativeButton("Zavřít", null)
+            .show()
+    }
+
+    /** Úprava / založení profilu serveru (SMB, FTP, FTPS, SFTP). */
+    private fun editServer(existing: ServerCfg?) {
+        val cfg = existing ?: ServerCfg(name = if (ServerSettings.all(this).isEmpty()) "Firma" else "")
+        var learnedKey: String? = cfg.hostKey.ifEmpty { null }
         val pad = dp(16)
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad / 2, pad, 0)
         }
         fun label(t: String) = TextView(this).apply { text = t; setPadding(0, pad, 0, 0) }
+
+        val name = EditText(this).apply {
+            setText(cfg.name); hint = "např. Firma, Domů, NAS"
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        val protos = Proto.entries
+        val type = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, protos.map { it.label })
+            setSelection(protos.indexOf(cfg.proto))
+        }
         val address = EditText(this).apply {
-            setText(cfg.address); hint = "\\\\192.168.x.x\\sdileni\\Foto"
+            setText(cfg.address)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
         }
+        val addrHelp = TextView(this).apply { textSize = 12f; alpha = 0.7f }
+        val domainLabel = label("Doména (jen SMB, nepovinné)")
         val domain = EditText(this).apply {
-            setText(cfg.domain); hint = "např. KOPOS (nepovinné)"
+            setText(cfg.domain); hint = "např. KOPOSKO"
             inputType = InputType.TYPE_CLASS_TEXT
         }
         val user = EditText(this).apply {
-            setText(cfg.user); hint = "uživatel (prázdné = host)"
+            setText(cfg.user); hint = "uživatel (prázdné = host / anonymous)"
             inputType = InputType.TYPE_CLASS_TEXT
         }
         val pass = EditText(this).apply {
             setText(cfg.password); hint = "heslo"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val trust = CheckBox(this).apply {
+            text = "Přijmout neověřený certifikát (self-signed)"; isChecked = cfg.trustAll
         }
         val wifi = CheckBox(this).apply { text = "Odesílat jen přes Wi-Fi"; isChecked = cfg.wifiOnly }
         val del = CheckBox(this).apply { text = "Po odeslání smazat z telefonu"; isChecked = cfg.deleteAfter }
@@ -1137,41 +1218,116 @@ class MainActivity : ComponentActivity() {
             text = "Fotky a videa se ukládají do složky v telefonu. Na server je odešle až tlačítko ⇪ Odeslat nahoře – nic se neodesílá samo."
             setPadding(0, pad, 0, 0); textSize = 13f
         }
-        box.addView(label("Adresa sdílené složky (SMB)"))
+
+        fun updateType() {
+            val pr = protos[type.selectedItemPosition]
+            address.hint = pr.hint
+            addrHelp.text = when (pr) {
+                Proto.SMB -> "Stejně jako ve Windows: \\\\server\\sdílená_složka\\podsložka"
+                Proto.SFTP -> "server[:port]/cesta od kořene serveru; bez cesty = domovská složka. Port výchozí 22."
+                else -> "server[:port]/cesta; bez cesty = složka po přihlášení. Port výchozí 21."
+            }
+            val smb = pr == Proto.SMB
+            domainLabel.visibility = if (smb) View.VISIBLE else View.GONE
+            domain.visibility = if (smb) View.VISIBLE else View.GONE
+            trust.visibility = if (pr == Proto.FTPS) View.VISIBLE else View.GONE
+        }
+        type.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: android.widget.AdapterView<*>?, v: View?, pos: Int, id: Long) = updateType()
+            override fun onNothingSelected(p: android.widget.AdapterView<*>?) {}
+        }
+
+        box.addView(label("Název"))
+        box.addView(name)
+        box.addView(label("Typ"))
+        box.addView(type)
+        box.addView(label("Adresa"))
         box.addView(address)
-        box.addView(label("Doména"))
+        box.addView(addrHelp)
+        box.addView(domainLabel)
         box.addView(domain)
         box.addView(label("Uživatel"))
         box.addView(user)
         box.addView(label("Heslo"))
         box.addView(pass)
+        box.addView(trust)
         box.addView(wifi)
         box.addView(del)
         box.addView(note)
+        updateType()
 
-        fun current() = ServerCfg(
-            address.text.toString(), domain.text.toString(), user.text.toString(),
-            pass.text.toString(), del.isChecked, wifi.isChecked
-        )
+        fun current(): ServerCfg {
+            val pr = protos[type.selectedItemPosition]
+            val addr = address.text.toString().trim()
+            val sameTarget = existing != null && existing.proto == pr && existing.address.trim() == addr
+            return cfg.copy(
+                name = name.text.toString().trim(),
+                proto = pr,
+                address = addr,
+                domain = if (pr == Proto.SMB) domain.text.toString().trim() else "",
+                user = user.text.toString().trim(),
+                password = pass.text.toString(),
+                trustAll = pr == Proto.FTPS && trust.isChecked,
+                wifiOnly = wifi.isChecked,
+                deleteAfter = del.isChecked,
+                // otisk klíče platí jen pro stejný server
+                hostKey = if (pr == Proto.SFTP && (sameTarget || learnedKey != cfg.hostKey)) learnedKey ?: "" else ""
+            )
+        }
+
+        if (existing != null) {
+            box.addView(Button(this).apply {
+                text = "Smazat tento server"
+                setOnClickListener {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setMessage("Smazat server „${existing.title}“? Soubory v telefonu zůstanou.")
+                        .setPositiveButton("Smazat") { _, _ ->
+                            ServerSettings.delete(this@MainActivity, existing.id)
+                            SyncStore.forget(this@MainActivity, existing.id)
+                            updateFolderLabel()
+                            refreshPending()
+                            Toast.makeText(this@MainActivity, "Server smazán", Toast.LENGTH_SHORT).show()
+                        }
+                        .setNegativeButton("Ponechat", null)
+                        .show()
+                }
+            })
+        }
 
         val dlg = AlertDialog.Builder(this)
-            .setTitle("Síťový server")
+            .setTitle(if (existing == null) "Nový server" else "Upravit server")
             .setView(ScrollView(this).apply { addView(box) })
-            .setPositiveButton("Uložit") { _, _ ->
-                ServerSettings.save(this, current())
-                updateFolderLabel()
-            }
+            .setPositiveButton("Uložit", null)
             .setNeutralButton("Vyzkoušet", null)
             .setNegativeButton("Zrušit", null)
             .show()
 
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val c = current()
+            if (!c.isValid) {
+                note.text = "✘ Vyplň adresu" + (if (c.proto == Proto.SMB) " ve tvaru \\\\server\\sdílená_složka" else "")
+                return@setOnClickListener
+            }
+            ServerSettings.save(this, c)
+            if (existing == null || ServerSettings.all(this).size == 1) ServerSettings.setActive(this, c.id)
+            updateFolderLabel()
+            refreshPending()
+            dlg.dismiss()
+        }
+
         dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { btn ->
             val c = current()
+            if (!c.isValid) {
+                note.text = "✘ Vyplň adresu serveru"
+                return@setOnClickListener
+            }
             btn.isEnabled = false
             note.text = "Zkouším připojení k ${c.display}…"
             ioExecutor.execute {
                 val msg = try {
-                    "✔ " + Smb.test(c)
+                    val (m, key) = Transfer.test(this, c)
+                    if (key != null) learnedKey = key
+                    "✔ $m"
                 } catch (e: Exception) {
                     UploadWorker.errorText(e)
                 }
