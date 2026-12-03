@@ -11,8 +11,8 @@ android {
         applicationId = "cz.cermak.fotodoslozky"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.4"
+        versionCode = 6
+        versionName = "1.5"
     }
 
     buildTypes {
@@ -33,6 +33,7 @@ android {
         resources {
             excludes += setOf(
                 "META-INF/versions/9/OSGI-INF/MANIFEST.MF",
+                "META-INF/versions/**",
                 "META-INF/DEPENDENCIES",
                 "META-INF/LICENSE*",
                 "META-INF/NOTICE*",
@@ -57,4 +58,8 @@ dependencies {
     implementation("androidx.security:security-crypto:1.0.0")
     // SMB 2/3 klient (sdílené složky Windows)
     implementation("com.hierynomus:smbj:0.13.0")
+    // FTP / FTPS
+    implementation("commons-net:commons-net:3.11.1")
+    // SFTP (udržovaný fork JSch)
+    implementation("com.github.mwiede:jsch:0.2.20")
 }
