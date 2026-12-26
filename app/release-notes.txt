@@ -1,3 +1,5 @@
-Stálý podpisový klíč – další verze půjdou nainstalovat přes starou bez odinstalace.
-Aktualizace přímo z aplikace: Nastavení → O aplikaci → Zkontrolovat aktualizace.
-Švihnutí po náhledu doleva / doprava přepne přední a zadní kameru.
+Rychlý výběr podsložky (zakázky): ťukni na 📁 nahoře – naposledy použité, existující nebo nová. Stejná struktura vznikne i na serveru.
+Galerie: filtr podle podsložek, „Odeslat složku“ pošle celou zakázku najednou.
+Volitelně podsložka na začátku názvu souboru (Nastavení → Ukládání).
+„Neodesílat“ místo „Nechat“: fotka zůstane v galerii se žlutým štítkem, Odeslat vše ji přeskočí, označení jde zrušit.
+Oprava: v prohlížení fotek už systémová lišta nepřekrývá tlačítka.

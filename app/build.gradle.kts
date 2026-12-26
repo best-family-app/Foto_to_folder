@@ -11,8 +11,8 @@ android {
         applicationId = "cz.cermak.fotodoslozky"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "1.9"
+        versionCode = 13
+        versionName = "1.10"
     }
 
     // Stálý podpisový klíč z GitHub Secrets (workflow ho uloží a předá cestu v KEYSTORE_FILE).
