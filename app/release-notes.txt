@@ -1,1 +1,1 @@
-Prohlížení: po „Odeslat hned“ / „Odeslat znovu“ se přeskočí na další fotku.
+Nový vzhled: ikony místo emoji, zaoblená okna a tlačítka, miniatura poslední fotky vlevo od spouště (galerie), otočení kamery vpravo, nastavení jako karty s přepínači. Opravené a srozumitelnější texty.
