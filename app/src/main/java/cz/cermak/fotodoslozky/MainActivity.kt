@@ -288,6 +288,7 @@ class MainActivity : ComponentActivity() {
         SyncStore.progress.observe(this) { updateUploadBtn() }
         SyncStore.status.observe(this) { msg -> if (msg != null) lastText.text = msg }
         SyncStore.cancelLegacy(this)
+        cleanupAfterUpdate()
 
         exposureBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar, progress: Int, fromUser: Boolean) {
@@ -1831,6 +1832,26 @@ class MainActivity : ComponentActivity() {
             root.addView(title, android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
             root.addView(bottom, android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
 
+            // ostré obrázky aktuální a sousedních fotek (načtené předem, aby přechod neproblikl)
+            val full = android.util.LruCache<String, Bitmap>(3)
+            val loading = HashSet<String>()
+
+            fun loadFull(it: SyncStore.Item, done: (Bitmap?) -> Unit) {
+                val key = it.uri.toString()
+                full.get(key)?.let { b -> done(b); return }
+                if (!loading.add(key)) return
+                thumbExecutor.execute {
+                    val b = runCatching {
+                        if (it.isVideo) MediaLoader.loadVideoFrame(this, it.uri, 1600) else MediaLoader.loadImage(this, it.uri, 2048)
+                    }.getOrNull()
+                    runOnUiThread {
+                        loading.remove(key)
+                        if (b != null) full.put(key, b)
+                        done(b)
+                    }
+                }
+            }
+
             fun show() {
                 if (items.isEmpty()) {
                     dlg.dismiss()
@@ -1847,16 +1868,19 @@ class MainActivity : ComponentActivity() {
                 vSkip.text = if (it.skipped) "Neodesílat" else "Odeslat"
                 vSkip.setTextColor(if (it.skipped) ACCENT else Color.WHITE)
                 play.visibility = if (it.isVideo) View.VISIBLE else View.GONE
-                img.setImageBitmap(thumbs.get(key))   // nejdřív malý náhled, pak ostrý obrázek
-                val want = idx
-                thumbExecutor.execute {
-                    val b = runCatching {
-                        if (it.isVideo) MediaLoader.loadVideoFrame(this, it.uri, 1600) else MediaLoader.loadImage(this, it.uri, 2048)
-                    }.getOrNull()
-                    runOnUiThread {
-                        if (b != null && idx == want && items.getOrNull(idx)?.uri?.toString() == key) img.setImageBitmap(b)
+                val ready = full.get(key)
+                if (ready != null) {
+                    img.setImageBitmap(ready)                 // předem načtené – hned ostré
+                } else {
+                    // jinak náhled (když je) a ostrý obrázek, jakmile se načte; bez náhledu zůstane předchozí obraz
+                    thumbs.get(key)?.let { t -> img.setImageBitmap(t) }
+                    loadFull(it) { b ->
+                        if (b != null && items.getOrNull(idx)?.uri?.toString() == key) img.setImageBitmap(b)
                     }
                 }
+                // připravit sousední fotky
+                items.getOrNull(idx + 1)?.let { n -> loadFull(n) {} }
+                items.getOrNull(idx - 1)?.let { p -> loadFull(p) {} }
             }
 
             img.onSwipe = { d ->
@@ -2508,6 +2532,27 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Po instalaci aktualizace smazat stažené APK a občas vyčistit seznam odeslaných. */
+    private fun cleanupAfterUpdate() {
+        ioExecutor.execute {
+            runCatching {
+                val f = java.io.File(java.io.File(cacheDir, "update"), "FotoDoSlozky.apk")
+                if (f.exists()) {
+                    val pi = packageManager.getPackageArchiveInfo(f.path, 0)
+                    val code = if (pi == null) -1L
+                    else if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()
+                    // stažená verze je už nainstalovaná (nebo starší / poškozený soubor) → smazat
+                    if (code <= currentVersionCode()) f.delete()
+                }
+            }
+            // seznam odeslaných: nejvýš jednou denně odebrat soubory, které už ve složce nejsou
+            val now = System.currentTimeMillis()
+            if (now - prefs.getLong(KEY_LAST_PRUNE, 0L) > 24 * 3600 * 1000L) {
+                if (SyncStore.prune(this)) prefs.edit().putLong(KEY_LAST_PRUNE, now).apply()
+            }
+        }
+    }
+
     private fun openAutoBlockerSettings() {
         // Samsung nemá veřejnou zkratku přímo na Automatické blokování – otevře se Zabezpečení a soukromí
         val ok = runCatching { startActivity(Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS)) }.isSuccess
@@ -2889,6 +2934,7 @@ class MainActivity : ComponentActivity() {
         const val HOLD_BURST = 1
         const val FOCUS_STEPS = 40
         const val KEY_RECENT_SUBS = "recentSubs"
+        const val KEY_LAST_PRUNE = "lastPrune"
         const val KEY_SUB_IN_NAME = "subInName"
         const val UPDATE_INFO_URL = "https://github.com/best-family-app/Foto_to_folder/releases/download/latest/version.json"
         const val UPDATE_APK_URL = "https://github.com/best-family-app/Foto_to_folder/releases/download/latest/FotoDoSlozky.apk"

@@ -43,7 +43,8 @@ class ZoomImageView(context: Context) : ImageView(context) {
 
     override fun setImageBitmap(bm: Bitmap?) {
         super.setImageBitmap(bm)
-        post { fit() }
+        // přizpůsobit hned (jinak se první snímek vykreslí ve špatné velikosti a obrázek poskočí)
+        if (width > 0 && height > 0) fit() else post { fit() }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {

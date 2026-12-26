@@ -700,6 +700,48 @@ object SyncStore {
         return out.sortedByDescending { it.modified }
     }
 
+    /** Všechny soubory ve složce (i podsložkách); null = složku se nepodařilo celou projít. */
+    private fun allUris(ctx: Context): Set<String>? {
+        val tree = treeUri(ctx) ?: return null
+        val out = HashSet<String>()
+        val cols = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_MIME_TYPE)
+        fun walk(docId: String, depth: Int): Boolean {
+            if (depth > 8) return true
+            val c = try {
+                ctx.contentResolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId), cols, null, null, null)
+            } catch (e: Exception) {
+                null
+            } ?: return false
+            c.use {
+                while (it.moveToNext()) {
+                    val id = it.getString(0) ?: continue
+                    if (it.getString(1) == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        if (!walk(id, depth + 1)) return false
+                    } else out += DocumentsContract.buildDocumentUriUsingTree(tree, id).toString()
+                }
+            }
+            return true
+        }
+        return if (walk(DocumentsContract.getTreeDocumentId(tree), 0)) out else null
+    }
+
+    /**
+     * Odebere ze seznamu odeslaných / neodesílat soubory, které už ve složce nejsou.
+     * Když se složku nepodaří celou projít, nic nemaže. Vrací true, když proběhlo.
+     */
+    @Synchronized
+    fun prune(ctx: Context): Boolean {
+        val existing = allUris(ctx) ?: return false
+        val m = ensure(ctx)
+        var changed = false
+        for (st in m.values) {
+            if (st.sent.retainAll(existing)) changed = true
+            if (st.skip.retainAll(existing)) changed = true
+        }
+        if (changed) save(ctx)
+        return true
+    }
+
     /** Přepočítá počet neodeslaných na aktivní server (volat mimo hlavní vlákno). */
     fun refresh(ctx: Context) {
         val active = ServerSettings.active(ctx)?.takeIf { it.isValid }
