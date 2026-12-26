@@ -1,1 +1,1 @@
-Přesun fotek do jiné podsložky přímo v galerii (📁). Ručně přesunuté fotky si zachovají stav odesláno / neodesílat.
+Jedno tlačítko zoomu: ťuknutí = předvolby, podržení = páčka (rychlost podle výchylky od středu). Štítek ✋ gesto se ve VIDEU už nezobrazuje.
