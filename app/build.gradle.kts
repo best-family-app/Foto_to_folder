@@ -11,15 +11,30 @@ android {
         applicationId = "cz.cermak.fotodoslozky"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "1.8.1"
+        versionCode = 11
+        versionName = "1.9"
+    }
+
+    // Stálý podpisový klíč z GitHub Secrets (workflow ho uloží a předá cestu v KEYSTORE_FILE).
+    // Díky němu jde novou verzi nainstalovat přes starou bez odinstalace.
+    val keystoreFile = System.getenv("KEYSTORE_FILE")
+    signingConfigs {
+        create("release") {
+            if (keystoreFile != null) {
+                storeFile = file(keystoreFile)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Podepsáno debug klíčem, aby šlo APK rovnou nainstalovat.
-            signingConfig = signingConfigs.getByName("debug")
+            // bez klíče (místní sestavení) se podepíše debug klíčem
+            signingConfig = if (keystoreFile != null) signingConfigs.getByName("release")
+            else signingConfigs.getByName("debug")
         }
     }
     compileOptions {

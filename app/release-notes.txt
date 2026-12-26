@@ -1,0 +1,3 @@
+Stálý podpisový klíč – další verze půjdou nainstalovat přes starou bez odinstalace.
+Aktualizace přímo z aplikace: Nastavení → O aplikaci → Zkontrolovat aktualizace.
+Švihnutí po náhledu doleva / doprava přepne přední a zadní kameru.
