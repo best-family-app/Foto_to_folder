@@ -1,1 +1,1 @@
-Jedno tlačítko zoomu: ťuknutí = předvolby, podržení = páčka (rychlost podle výchylky od středu). Štítek ✋ gesto se ve VIDEU už nezobrazuje.
+Galerie: přehlednější lišta výběru (Přesun · Smazat · Odeslat/Neodesílat · Hned), žlutá fajfka = Neodesílat. Nahoře jen název podsložky a tlačítko „Fotky“.
