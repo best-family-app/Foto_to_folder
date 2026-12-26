@@ -155,6 +155,14 @@ class MainActivity : ComponentActivity() {
     private var torchOn = false
     private var rotation = Surface.ROTATION_0
     private var zoomStops: List<Float> = emptyList()
+    /** Řada předvoleb zoomu je rozbalená (jinak jedno tlačítko s aktuálním zoomem). */
+    private var zoomExpanded = false
+    /** Páčka zoomu: aktivní, poloha prstu od středu, aktuální hodnota. */
+    private var leverActive = false
+    private var leverDx = 0f
+    private var leverZoom = 1f
+    private var leverLastTick = 0L
+    private var leverAtEnd = false
     private var zoomAnimator: ValueAnimator? = null
     private var aeAfLocked = false
     private var countdown: Runnable? = null
@@ -392,6 +400,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        if (leverActive) stopLever()
         level.stop()
         cancelCountdown()
         bursting = false
@@ -500,6 +509,7 @@ class MainActivity : ComponentActivity() {
         try {
             camera?.cameraInfo?.zoomState?.removeObservers(this)
             provider.unbindAll()
+            palmLabel.visibility = View.GONE
             imageCapture = null
             videoCapture = null
             bokehActive = false
@@ -540,7 +550,6 @@ class MainActivity : ComponentActivity() {
                 val selector = if (extMode != null && ext != null) ext.getExtensionEnabledCameraSelector(base, extMode) else base
                 // focení dlaní: analýza náhledu (ne s rozšířeními Samsungu – ta ji často nepodporují)
                 var cam: Camera? = null
-                palmLabel.visibility = View.GONE
                 if (prefs.getBoolean(KEY_PALM, false) && extMode == null && palm.available()) {
                     val analysis = ImageAnalysis.Builder()
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
@@ -919,7 +928,18 @@ class MainActivity : ComponentActivity() {
     private val hideZoomSlider = Runnable {
         zoomSliderRow.visibility = View.GONE
         zoomRow.visibility = View.VISIBLE
+        zoomRow.alpha = 1f
     }
+
+    private val collapseZoom = Runnable {
+        if (zoomExpanded) {
+            zoomExpanded = false
+            buildZoomButtons()
+        }
+    }
+
+    /** Páčka zoomu se používá (VIDEO vždy, FOTO/PRO podle nastavení). */
+    private fun useLever() = boundVideo() || prefs.getBoolean(KEY_ZOOM_LEVER, true)
 
     private fun buildZoomButtons() {
         zoomRow.removeAllViews()
@@ -930,6 +950,21 @@ class MainActivity : ComponentActivity() {
         listOf(2f, 3f, 5f, 10f).filter { it <= zs.maxZoomRatio + 0.01f }.forEach { stops += it }
         zoomStops = stops
         val size = dp(44)
+        if (!zoomExpanded) {
+            // jedno tlačítko uprostřed: ťuknutí = předvolby, podržení = páčka (nebo posuvník)
+            val tv = TextView(this).apply {
+                gravity = Gravity.CENTER
+                textSize = 13f
+                setTextColor(ACCENT)
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setBackgroundResource(R.drawable.zoom_pill)
+                layoutParams = LinearLayout.LayoutParams(dp(64), size)
+            }
+            attachZoomButtonTouch(tv)
+            zoomRow.addView(tv)
+            updateZoomUi(zs.zoomRatio)
+            return
+        }
         for (s in stops) {
             val tv = TextView(this).apply {
                 gravity = Gravity.CENTER
@@ -939,13 +974,115 @@ class MainActivity : ComponentActivity() {
                 layoutParams = LinearLayout.LayoutParams(size, size).apply {
                     marginStart = dp(5); marginEnd = dp(5)
                 }
-                setOnClickListener { zoomTo(s) }
-                // podržení = plynulý posuvník zoomu
-                setOnLongClickListener { showZoomSlider(); true }
+                setOnClickListener {
+                    zoomTo(s)
+                    ui.removeCallbacks(collapseZoom)
+                    zoomExpanded = false
+                    buildZoomButtons()
+                }
             }
             zoomRow.addView(tv)
         }
+        ui.removeCallbacks(collapseZoom)
+        ui.postDelayed(collapseZoom, 3000)
         updateZoomUi(zs.zoomRatio)
+    }
+
+    /** Ťuknutí rozbalí předvolby, podržení promění tlačítko v páčku (střed pod prstem = zoom stojí). */
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    private fun attachZoomButtonTouch(v: View) {
+        var downX = 0f
+        var longFired = false
+        val longPress = Runnable {
+            longFired = true
+            v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            if (useLever()) startLever() else showZoomSlider()
+        }
+        v.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = e.rawX
+                    longFired = false
+                    ui.postDelayed(longPress, 350)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (leverActive) leverDx = e.rawX - downX
+                }
+                MotionEvent.ACTION_UP -> {
+                    ui.removeCallbacks(longPress)
+                    if (leverActive) stopLever()
+                    else if (!longFired) {
+                        zoomExpanded = true
+                        buildZoomButtons()
+                    }
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    ui.removeCallbacks(longPress)
+                    if (leverActive) stopLever()
+                }
+            }
+            true
+        }
+    }
+
+    private val leverTick = object : Runnable {
+        override fun run() {
+            if (!leverActive) return
+            val cam = camera ?: return
+            val zs = cam.cameraInfo.zoomState.value ?: return
+            val now = android.os.SystemClock.uptimeMillis()
+            val dt = ((now - leverLastTick).coerceIn(1, 100)) / 1000.0
+            leverLastTick = now
+            val dead = dp(24).toFloat()
+            val full = dp(150).toFloat()
+            val ad = abs(leverDx)
+            val norm = ((ad - dead) / (full - dead)).coerceIn(0f, 1f)
+            // ukazatel páčky: střed = stojí
+            zoomSlider.progress = (500 + (leverDx / full).coerceIn(-1f, 1f) * 500).toInt()
+            if (norm > 0f) {
+                // rychlost roste s výchylkou (kvadraticky), plná výchylka = celý rozsah za ~2 s
+                val range = Math.log((zs.maxZoomRatio / zs.minZoomRatio).toDouble())
+                val rate = range / 2.0 * norm * norm * (if (leverDx > 0) 1 else -1)
+                val nz = (leverZoom * Math.exp(rate * dt)).toFloat().coerceIn(zs.minZoomRatio, zs.maxZoomRatio)
+                val atEnd = nz <= zs.minZoomRatio + 0.001f || nz >= zs.maxZoomRatio - 0.001f
+                if (atEnd && !leverAtEnd) zoomRow.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                leverAtEnd = atEnd
+                if (nz != leverZoom) {
+                    leverZoom = nz
+                    cam.cameraControl.setZoomRatio(nz)
+                    zoomSliderText.text = fmtZoom(nz)
+                }
+            } else leverAtEnd = false
+            ui.postDelayed(this, 16)
+        }
+    }
+
+    private fun startLever() {
+        val zs = camera?.cameraInfo?.zoomState?.value ?: return
+        zoomAnimator?.cancel()
+        leverActive = true
+        leverDx = 0f
+        leverAtEnd = false
+        leverZoom = zs.zoomRatio
+        leverLastTick = android.os.SystemClock.uptimeMillis()
+        ui.removeCallbacks(hideZoomSlider)
+        zoomSliderText.text = fmtZoom(leverZoom)
+        zoomSlider.progress = 500
+        zoomSlider.isEnabled = false
+        // tlačítko zůstává (průhledné) a dál přijímá pohyb prstu
+        zoomRow.alpha = 0f
+        zoomSliderRow.visibility = View.VISIBLE
+        ui.post(leverTick)
+    }
+
+    private fun stopLever() {
+        leverActive = false
+        ui.removeCallbacks(leverTick)
+        zoomSlider.isEnabled = true
+        zoomSliderRow.visibility = View.GONE
+        zoomRow.alpha = 1f
+        zoomRow.visibility = View.VISIBLE
+        camera?.cameraInfo?.zoomState?.value?.let { updateZoomUi(it.zoomRatio) }
     }
 
     /** Ve videu plynulý přechod (rychlost v nastavení), jinak okamžitě. */
@@ -968,6 +1105,7 @@ class MainActivity : ComponentActivity() {
 
     private fun showZoomSlider() {
         val zs = camera?.cameraInfo?.zoomState?.value ?: return
+        zoomSlider.isEnabled = true
         zoomSlider.progress = zoomToSlider(zs.zoomRatio)
         zoomSliderText.text = fmtZoom(zs.zoomRatio)
         zoomRow.visibility = View.INVISIBLE
@@ -993,9 +1131,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun updateZoomUi(ratio: Float) {
+        if (leverActive) return
         if (zoomSliderRow.visibility == View.VISIBLE) {
             zoomSliderText.text = fmtZoom(ratio)
             if (!zoomSlider.isPressed) zoomSlider.progress = zoomToSlider(ratio)
+        }
+        if (!zoomExpanded) {
+            (zoomRow.getChildAt(0) as? TextView)?.text = fmtZoom(ratio)
+            return
         }
         if (zoomStops.isEmpty()) return
         var active = 0
@@ -2675,10 +2818,14 @@ class MainActivity : ComponentActivity() {
         val hold = sSpinner(listOf("Rychlé video", "Sériové snímky"), prefs.getInt(KEY_HOLD, HOLD_VIDEO))
         val vib = sCheck("Zavibrovat po uložení", prefs.getBoolean(KEY_VIBRATE, true))
         val palmCb = sCheck("Focení dlaní ✋", prefs.getBoolean(KEY_PALM, false))
+        val leverSp = sSpinner(listOf("Páčka (rychlost podle výchylky)", "Posuvník (přesná hodnota)"),
+            if (prefs.getBoolean(KEY_ZOOM_LEVER, true)) 0 else 1)
         box.addView(sLabel("Podržení spouště (FOTO, PRO)"))
         box.addView(hold)
         box.addView(vib)
         box.addView(palmCb)
+        box.addView(sLabel("Podržení tlačítka zoomu ve FOTO a PRO (ve VIDEU vždy páčka)"))
+        box.addView(leverSp)
         box.addView(sNote("Ukaž do kamery otevřenou dlaň → vyfotí se za 2 s (nebo za čas samospouště ⏱). " +
             "Funguje ve FOTO, PRO a softwarovém PORTRÉTU, ne ve VIDEU, v NOCI a s HDR. Mírně víc zatěžuje baterii."))
         box.addView(sNote("Tlačítka hlasitosti fungují jako spoušť. Samospoušť se zapíná ikonou ⏱ nahoře."))
@@ -2687,6 +2834,7 @@ class MainActivity : ComponentActivity() {
                 .putInt(KEY_HOLD, hold.selectedItemPosition)
                 .putBoolean(KEY_VIBRATE, vib.isChecked)
                 .putBoolean(KEY_PALM, palmCb.isChecked)
+                .putBoolean(KEY_ZOOM_LEVER, leverSp.selectedItemPosition == 0)
                 .apply()
         }
         save
@@ -3250,6 +3398,7 @@ class MainActivity : ComponentActivity() {
         const val KEY_MODE = "mode"
         const val KEY_TIMER = "timer"
         const val KEY_PALM = "palmGesture"
+        const val KEY_ZOOM_LEVER = "zoomLever"
         val DATE_DIR = Regex("\\d{4}-\\d{2}-\\d{2}")
         const val KEY_HDR = "hdr"
         const val KEY_LEVEL = "level"
