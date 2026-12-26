@@ -11,12 +11,17 @@ android {
         applicationId = "cz.cermak.fotodoslozky"
         minSdk = 26
         targetSdk = 35
-        versionCode = 19
-        versionName = "1.10.6"
+        versionCode = 20
+        versionName = "1.11"
         // jen 64bitové ARM procesory (všechny současné Samsungy) – APK výrazně menší
         ndk {
             abiFilters.add("arm64-v8a")
         }
+    }
+
+    // model gest se načítá přímo z assets – nekomprimovat
+    androidResources {
+        noCompress += "task"
     }
 
     // Stálý podpisový klíč z GitHub Secrets (workflow ho uloží a předá cestu v KEYSTORE_FILE).
@@ -85,4 +90,6 @@ dependencies {
     implementation("com.github.mwiede:jsch:0.2.20")
     // softwarový portrét: rozpoznání osoby (model je součástí aplikace)
     implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
+    // focení gestem (otevřená dlaň)
+    implementation("com.google.mediapipe:tasks-vision:0.10.14")
 }
