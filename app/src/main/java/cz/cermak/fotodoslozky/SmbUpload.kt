@@ -221,6 +221,8 @@ interface Uploader {
      * [mtime] = čas pořízení (ms); když ho server umí nastavit, soubor ho dostane místo času odeslání.
      */
     fun upload(subDir: String, fileName: String, input: InputStream, mtime: Long = 0L): String
+    /** Velikost souboru na serveru, null = neexistuje. Jen čte. */
+    fun size(subDir: String, fileName: String): Long?
     /** Vytvoří cílovou složku, zapíše a smaže zkušební soubor. */
     fun probe()
 }
@@ -234,6 +236,13 @@ object Transfer {
     fun abort() {
         abortHook?.let { runCatching { it() } }
     }
+
+    private val DATE = Regex("\\d{4}-\\d{2}-\\d{2}")
+
+    /** Cílová podsložka na serveru – bez složek podle data, pokud je profil nemá ponechat. */
+    fun remoteDir(cfg: ServerCfg, dir: String): String =
+        if (cfg.keepDateDirs) dir
+        else dir.split('/').filter { it.isNotEmpty() && !DATE.matches(it) }.joinToString("/")
 
     /** Otevře spojení podle typu serveru, předá [Uploader] a vše zase zavře. [step] hlásí průběh. */
     fun <T> open(ctx: Context, cfg: ServerCfg, step: (String) -> Unit = {}, block: (Uploader) -> T): T {
@@ -334,6 +343,16 @@ object Smb {
                 }
             }
             return "\\\\" + cfg.host + "\\" + cfg.share + "\\" + join(dir, finalName)
+        }
+
+        override fun size(subDir: String, fileName: String): Long? {
+            val p = join(cfg.basePath, subDir, fileName)
+            return try {
+                if (!share.fileExists(p)) null
+                else share.getFileInformation(p).standardInformation.endOfFile
+            } catch (e: com.hierynomus.mssmb2.SMBApiException) {
+                null   // složka neexistuje apod.
+            }
         }
 
         override fun probe() {
@@ -437,6 +456,13 @@ object Ftp {
             false
         }
 
+        override fun size(subDir: String, fileName: String): Long? {
+            val path = dirPath(subDir).trimEnd('/') + "/" + fileName
+            return if (c.sendCommand("SIZE", path) == 213)
+                c.replyString.trim().substringAfterLast(' ').toLongOrNull() ?: -1L
+            else null
+        }
+
         override fun probe() {
             ensureDirs(dirPath(""))
             val name = ".foto_do_slozky_test"
@@ -530,6 +556,12 @@ object Sftp {
             ch.rename(tmp, "$dir/$finalName")
             if (mtime > 0) runCatching { ch.setMtime("$dir/$finalName", (mtime / 1000).toInt()) }
             return "$dir/$finalName"
+        }
+
+        override fun size(subDir: String, fileName: String): Long? = try {
+            ch.stat(dirPath(subDir).trimEnd('/') + "/" + fileName).size
+        } catch (e: SftpException) {
+            null
         }
 
         override fun probe() {
@@ -669,6 +701,36 @@ object SyncStore {
         save(ctx)
     }
 
+    /** Vrátit soubory do seznamu k odeslání (Odeslat znovu, na serveru chybí). */
+    @Synchronized
+    fun unmarkSent(ctx: Context, profileId: String, uris: Collection<Uri>) {
+        val s = of(ctx, profileId)
+        var changed = false
+        uris.forEach { if (s.sent.remove(it.toString())) changed = true }
+        if (changed) save(ctx)
+    }
+
+    /**
+     * Zkontroluje, jestli odeslané soubory na serveru pořád jsou (jen čte).
+     * Chybějící vrátí k odeslání. [onStep] hlásí (hotovo, celkem). Vrací počet chybějících.
+     */
+    fun checkServer(ctx: Context, cfg: ServerCfg, items: List<Item>, onStep: (Int, Int) -> Unit, stopped: () -> Boolean): Int {
+        val missing = mutableListOf<Uri>()
+        try {
+            Transfer.open(ctx, cfg) { up ->
+                for ((i, it) in items.withIndex()) {
+                    if (stopped()) break
+                    if (up.size(Transfer.remoteDir(cfg, it.dir), it.name) == null) missing += it.uri
+                    onStep(i + 1, items.size)
+                }
+            }
+        } finally {
+            Transfer.abortHook = null
+            if (missing.isNotEmpty()) unmarkSent(ctx, cfg.id, missing)
+        }
+        return missing.size
+    }
+
     /** Byl soubor odeslaný na některý server? */
     @Synchronized
     fun isSentAnywhere(ctx: Context, uri: Uri): Boolean = ensure(ctx).values.any { uri.toString() in it.sent }
@@ -753,7 +815,7 @@ object SyncStore {
     }
 
     /** Projde složku v telefonu (rekurzivně) a vrátí soubory neodeslané na daný server, nejnovější první. */
-    fun scan(ctx: Context, profileId: String?): List<Item> {
+    fun scan(ctx: Context, profileId: String?, sent: Boolean = false): List<Item> {
         if (profileId.isNullOrEmpty()) return emptyList()
         val tree = treeUri(ctx) ?: return emptyList()
         val raw = mutableListOf<Raw>()
@@ -795,7 +857,7 @@ object SyncStore {
         }
         walk(DocumentsContract.getTreeDocumentId(tree), "", 0)
         if (complete) reconcile(ctx, raw)
-        return raw.filter { !isSent(ctx, profileId, it.uri) }
+        return raw.filter { isSent(ctx, profileId, it.uri) == sent }
             .map { Item(it.uri, it.name, it.rel, it.size, it.modified, it.isVideo, isSkipped(ctx, profileId, it.uri)) }
             .sortedByDescending { it.modified }
     }
@@ -899,6 +961,7 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
                 return Result.success()
             }
             var done = 0
+            var already = 0
             var lastPath = ""
             val totalBytes = items.sumOf { it.size }.coerceAtLeast(1L)
             var bytesBefore = 0L
@@ -946,8 +1009,17 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
                     SyncStore.progress.postValue(SyncStore.Progress(item.uri.toString(), 0, "", i + 1, items.size,
                         (bytesBefore * 100 / totalBytes).toInt().coerceIn(0, 100)))
                     // na serveru bez podsložek podle data (pokud není v profilu zapnuto jinak)
-                    val remoteDir = if (cfg.keepDateDirs) item.dir
-                    else item.dir.split('/').filter { it.isNotEmpty() && !Regex("\\d{4}-\\d{2}-\\d{2}").matches(it) }.joinToString("/")
+                    val remoteDir = Transfer.remoteDir(cfg, item.dir)
+                    // stejný soubor (název i velikost) už na serveru je → nic nenahrávat, nepřepisovat
+                    if (up.size(remoteDir, item.name) == item.size) {
+                        input.close()
+                        bytesBefore += item.size
+                        SyncStore.markSent(ctx, cfg.id, item.uri)
+                        already++
+                        done++
+                        SyncStore.refresh(ctx)
+                        continue
+                    }
                     lastPath = input.use { up.upload(remoteDir, item.name, it, item.modified) }
                     bytesBefore += item.size
                     SyncStore.markSent(ctx, cfg.id, item.uri)
@@ -957,10 +1029,12 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
                 }
             }
             SyncStore.status.postValue(
-                when (done) {
-                    0 -> "${cfg.title}: nic se neodeslalo (soubory v telefonu už nejsou)."
-                    1 -> "✔ Odesláno: $lastPath"
-                    else -> "✔ ${cfg.title}: odesláno $done, poslední $lastPath"
+                when {
+                    done == 0 -> "${cfg.title}: nic se neodeslalo (soubory v telefonu už nejsou)."
+                    already == done -> "✔ ${cfg.title}: vše už na serveru je ($already) – nic se nepřepsalo."
+                    done == 1 -> "✔ Odesláno: $lastPath"
+                    else -> "✔ ${cfg.title}: odesláno $done, poslední $lastPath" +
+                        (if (already > 0) " (už na serveru: $already)" else "")
                 }
             )
             return Result.success()

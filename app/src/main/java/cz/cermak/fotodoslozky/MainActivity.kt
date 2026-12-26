@@ -1856,6 +1856,7 @@ class MainActivity : ComponentActivity() {
         val items = mutableListOf<SyncStore.Item>()       // zobrazené (podle filtru podsložky)
         val allItems = mutableListOf<SyncStore.Item>()    // vše ve složce
         var dirFilter: String? = null                     // null = všechny podsložky
+        var showSent = false                              // záložka Odeslané
         var mainBtnRef: Button? = null
         val chipRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1957,6 +1958,8 @@ class MainActivity : ComponentActivity() {
             val total = items.sumOf { it.size }
             val t = target
             header.text = when {
+                showSent && t != null -> if (items.isEmpty()) "Žádné odeslané fotky v telefonu."
+                    else "Odesláno na ${t.title}: ${items.size} (${fmtSize(total)})"
                 items.isEmpty() && t == null -> "Ve složce nejsou žádné fotky ani videa."
                 items.isEmpty() -> "Vše je odesláno na ${t!!.title}. 👍"
                 t == null -> "Ve složce: ${items.size} (${fmtSize(total)}) · server není nastavený"
@@ -1978,8 +1981,9 @@ class MainActivity : ComponentActivity() {
             selCount.text = "Vybráno: ${selected.size}"
             btnAll.text = if (selected.size == items.size && items.isNotEmpty()) "Nic" else "Vše"
             val server = target != null
-            btnSkip.visibility = if (server) View.VISIBLE else View.GONE
+            btnSkip.visibility = if (server && !showSent) View.VISIBLE else View.GONE
             btnSendSel.visibility = if (server) View.VISIBLE else View.GONE
+            btnSendSel.text = if (showSent) "⇪ Odeslat znovu" else "⇪ Odeslat hned"
             val sel = items.filter { it.uri.toString() in selected }
             val allSkipped = sel.isNotEmpty() && sel.all { it.skipped }
             btnSkip.text = if (allSkipped) "☑ Neodesílat" else "☐ Neodesílat"
@@ -1991,12 +1995,34 @@ class MainActivity : ComponentActivity() {
             b.text = when {
                 target == null -> "Nastavit server…"
                 SyncStore.running.value == true -> "Zastavit odesílání"
+                showSent -> "🔍 Zkontrolovat server"
                 dirFilter != null -> "Odeslat složku"
                 else -> "Odeslat vše"
             }
         }
 
         lateinit var refilter: () -> Unit
+
+        // záložky K odeslání / Odeslané
+        fun tab(t: String) = TextView(this).apply {
+            text = t; textSize = 14f; gravity = Gravity.CENTER
+            setPadding(dp(14), dp(7), dp(14), dp(7))
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) }
+        }
+        val tabTodo = tab("K odeslání")
+        val tabSent = tab("Odeslané")
+        val tabRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(16), dp(4), dp(10), dp(6))
+            addView(tabTodo); addView(tabSent)
+        }
+        fun styleTabs() {
+            for ((v, on) in listOf(tabTodo to !showSent, tabSent to showSent)) {
+                v.setTextColor(if (on) Color.BLACK else Color.WHITE)
+                v.setBackgroundResource(if (on) R.drawable.chip_on else R.drawable.pill)
+            }
+        }
+        styleTabs()
 
         /** Čipy podsložek: „Vše“ + každá podsložka s počtem. */
         fun rebuildChips() {
@@ -2045,8 +2071,9 @@ class MainActivity : ComponentActivity() {
         }
 
         fun reload(after: () -> Unit = {}) {
+            val sentView = showSent
             ioExecutor.execute {
-                val list = SyncStore.scan(this, listId())
+                val list = SyncStore.scan(this, listId(), sentView)
                 runOnUiThread {
                     allItems.clear(); allItems.addAll(list)
                     sending.retainAll(list.map { it.uri.toString() }.toSet())
@@ -2143,6 +2170,14 @@ class MainActivity : ComponentActivity() {
                 return false
             }
             if (list.isEmpty() || !canSend()) return false
+            if (showSent) {
+                // Odeslat znovu: vrátit k odeslání; co na serveru stejné už je, se přeskočí (nic se nepřepíše)
+                SyncStore.unmarkSent(this, t.id, list.map { it.uri })
+                SyncStore.start(this, t.id, list.map { it.uri })
+                Toast.makeText(this, "Odesílá se znovu: ${list.size}", Toast.LENGTH_SHORT).show()
+                reload()
+                return true
+            }
             list.forEach { sending += it.uri.toString() }
             if (list.any { it.skipped }) {
                 SyncStore.setSkipped(this, t.id, list.filter { it.skipped }.map { it.uri }, false)
@@ -2185,7 +2220,7 @@ class MainActivity : ComponentActivity() {
             val vDel = vBtn("Smazat")
             val vMove = vBtn("📁 Přesun")
             val vSkip = vBtn("☐ Neodesílat")
-            val vSend = vBtn("⇪ Odeslat hned").apply { setTextColor(ACCENT) }
+            val vSend = vBtn(if (showSent) "⇪ Odeslat znovu" else "⇪ Odeslat hned").apply { setTextColor(ACCENT) }
             val vClose = vBtn("Zavřít")
             val bottom = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -2194,7 +2229,10 @@ class MainActivity : ComponentActivity() {
                 setPadding(dp(8), dp(24), dp(8), dp(56))
                 addView(vDel)
                 addView(vMove)
-                if (target != null) { addView(vSkip); addView(vSend) }
+                if (target != null) {
+                    if (!showSent) addView(vSkip)
+                    addView(vSend)
+                }
                 addView(vClose)
             }
             root.addView(img, android.widget.FrameLayout.LayoutParams(-1, -1))
@@ -2398,7 +2436,17 @@ class MainActivity : ComponentActivity() {
                     item.skipped -> 0.55f
                     else -> 1f
                 }
-                h.skipTag.visibility = if (item.skipped) View.VISIBLE else View.GONE
+                if (showSent) {
+                    h.skipTag.text = "ODESLÁNO"
+                    h.skipTag.setTextColor(Color.WHITE)
+                    h.skipTag.setBackgroundColor(0xFF2E7D32.toInt())
+                    h.skipTag.visibility = View.VISIBLE
+                } else {
+                    h.skipTag.text = "NEODESÍLAT"
+                    h.skipTag.setTextColor(Color.BLACK)
+                    h.skipTag.setBackgroundColor(ACCENT)
+                    h.skipTag.visibility = if (item.skipped) View.VISIBLE else View.GONE
+                }
 
                 // odesílání
                 val pr = SyncStore.progress.value?.takeIf { it.uri == key }
@@ -2503,6 +2551,7 @@ class MainActivity : ComponentActivity() {
         box.addView(overallBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(10)).apply {
             marginStart = dp(24); marginEnd = dp(24); bottomMargin = dp(6)
         })
+        if (target != null) box.addView(tabRow)
         box.addView(chipScroll)
         box.addView(selBar)
         box.addView(grid, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(440)))
@@ -2555,6 +2604,37 @@ class MainActivity : ComponentActivity() {
                 SyncStore.stop(this)
                 return@setOnClickListener
             }
+            if (showSent) {
+                val t = target!!
+                if (items.isEmpty() || !canSend()) return@setOnClickListener
+                val list = items.toList()
+                var stop = false
+                val msg = TextView(this).apply { setPadding(dp(24), dp(12), dp(24), 0); text = "Připojuji…" }
+                val pd = AlertDialog.Builder(this)
+                    .setTitle("Kontrola serveru")
+                    .setView(msg)
+                    .setNegativeButton("Zastavit") { _, _ -> stop = true; Transfer.abort() }
+                    .setCancelable(false)
+                    .show()
+                ioExecutor.execute {
+                    val res = runCatching {
+                        SyncStore.checkServer(this, t, list, { d, n ->
+                            runOnUiThread { msg.text = "Zkontrolováno $d / $n (${d * 100 / n.coerceAtLeast(1)} %)" }
+                        }) { stop }
+                    }
+                    runOnUiThread {
+                        pd.dismiss()
+                        val text = res.fold(
+                            { m -> if (m == 0) "Všechny odeslané fotky na serveru jsou. 👍" else "Na serveru chybí $m → vráceno k odeslání" },
+                            { e -> if (stop) "Kontrola zastavena" else "Kontrola selhala: ${e.message ?: e.javaClass.simpleName}" }
+                        )
+                        Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+                        reload()
+                        refreshPending()
+                    }
+                }
+                return@setOnClickListener
+            }
             val toSend = items.filter { !it.skipped }
             if (toSend.isEmpty()) {
                 Toast.makeText(this, "Nic k odeslání – všechny fotky jsou označené Neodesílat", Toast.LENGTH_SHORT).show()
@@ -2562,6 +2642,20 @@ class MainActivity : ComponentActivity() {
             }
             sendItems(toSend)
         }
+        fun switchTab(sent: Boolean) {
+            if (showSent == sent) return
+            showSent = sent
+            selected.clear()
+            selecting = false
+            dirFilter = null
+            styleTabs()
+            dlg.setTitle(if (sent) "Odeslané na server" else "K odeslání na server")
+            header.text = "Načítám…"
+            reload()
+        }
+        tabTodo.setOnClickListener { switchTab(false) }
+        tabSent.setOnClickListener { switchTab(true) }
+
         obsRunning = androidx.lifecycle.Observer { busy ->
             updateMainBtn()
             if (busy != true && sending.isNotEmpty()) {
