@@ -11,8 +11,8 @@ android {
         applicationId = "cz.cermak.fotodoslozky"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.5"
+        versionCode = 8
+        versionName = "1.7"
     }
 
     buildTypes {
@@ -50,6 +50,8 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:$camerax")
     implementation("androidx.camera:camera-view:$camerax")
     implementation("androidx.camera:camera-video:$camerax")
+    // portrét / noc / HDR přes rozšíření výrobce (Samsung)
+    implementation("androidx.camera:camera-extensions:$camerax")
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("androidx.core:core-ktx:1.15.0")
@@ -62,4 +64,6 @@ dependencies {
     implementation("commons-net:commons-net:3.11.1")
     // SFTP (udržovaný fork JSch)
     implementation("com.github.mwiede:jsch:0.2.20")
+    // softwarový portrét: rozpoznání osoby (model je součástí aplikace)
+    implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
 }
