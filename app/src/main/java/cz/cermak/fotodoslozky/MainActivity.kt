@@ -1907,15 +1907,15 @@ class MainActivity : ComponentActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         fun wide(v: TextView) = v.apply {
-            setSingleLine(true)
+            maxLines = 2
             setPadding(dp(2), dp(10), dp(2), dp(10))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val btnAll = barBtn("Vše")
         val btnMove = wide(barBtn("📁 Přesun")).apply { setTextColor(Color.WHITE) }
         val btnDel = wide(barBtn("Smazat")).apply { setTextColor(Color.WHITE) }
-        val btnSkip = wide(barBtn("Odeslat"))
-        val btnSendSel = wide(barBtn("⇪ Hned"))
+        val btnSkip = wide(barBtn("☐ Neodesílat"))
+        val btnSendSel = wide(barBtn("⇪ Odeslat hned"))
         // stejně jako v prohlížení: bílé „Odeslat“ = půjde na server, žluté „Neodesílat“ = zůstane v telefonu
         val selBar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1982,7 +1982,7 @@ class MainActivity : ComponentActivity() {
             btnSendSel.visibility = if (server) View.VISIBLE else View.GONE
             val sel = items.filter { it.uri.toString() in selected }
             val allSkipped = sel.isNotEmpty() && sel.all { it.skipped }
-            btnSkip.text = if (allSkipped) "Neodesílat" else "Odeslat"
+            btnSkip.text = if (allSkipped) "☑ Neodesílat" else "☐ Neodesílat"
             btnSkip.setTextColor(if (allSkipped) ACCENT else Color.WHITE)
         }
 
@@ -2167,15 +2167,15 @@ class MainActivity : ComponentActivity() {
             }
             fun vBtn(t: String) = TextView(this).apply {
                 text = t; textSize = 15f; gravity = Gravity.CENTER
-                setSingleLine(true)
+                maxLines = 2
                 setTextColor(Color.WHITE)
                 setPadding(dp(4), dp(14), dp(4), dp(14))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             val vDel = vBtn("Smazat")
             val vMove = vBtn("📁 Přesun")
-            val vSkip = vBtn("Odeslat")
-            val vSend = vBtn("⇪ Hned").apply { setTextColor(ACCENT) }
+            val vSkip = vBtn("☐ Neodesílat")
+            val vSend = vBtn("⇪ Odeslat hned").apply { setTextColor(ACCENT) }
             val vClose = vBtn("Zavřít")
             val bottom = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -2190,6 +2190,17 @@ class MainActivity : ComponentActivity() {
             root.addView(img, android.widget.FrameLayout.LayoutParams(-1, -1))
             root.addView(play, android.widget.FrameLayout.LayoutParams(-1, -1))
             root.addView(title, android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
+            val vSkipTag = TextView(this).apply {
+                text = "NEODESÍLAT"; textSize = 14f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setTextColor(Color.BLACK)
+                setBackgroundColor(ACCENT)
+                setPadding(dp(8), dp(3), dp(8), dp(3))
+                visibility = View.GONE
+            }
+            root.addView(vSkipTag, android.widget.FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
+                setMargins(dp(16), dp(110), 0, 0)
+            })
             root.addView(bottom, android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
 
             // ostré obrázky aktuální a sousedních fotek (načtené předem, aby přechod neproblikl)
@@ -2222,10 +2233,10 @@ class MainActivity : ComponentActivity() {
                 val key = it.uri.toString()
                 title.text = "${idx + 1} / ${items.size}   ${if (it.isVideo) "▶ " else ""}${it.name}\n" +
                     listOf(it.dir.ifEmpty { "/" }, fmtSize(it.size)).joinToString(" · ") +
-                    (if (key in sending) " · čeká na odeslání" else "") +
-                    (if (it.skipped) " · NEODESÍLAT" else "")
+                    (if (key in sending) " · čeká na odeslání" else "")
+                vSkipTag.visibility = if (it.skipped) View.VISIBLE else View.GONE
                 // přepínač: bílé „Odeslat“ = půjde na server, žluté „Neodesílat“ = zůstane jen v telefonu
-                vSkip.text = if (it.skipped) "Neodesílat" else "Odeslat"
+                vSkip.text = if (it.skipped) "☑ Neodesílat" else "☐ Neodesílat"
                 vSkip.setTextColor(if (it.skipped) ACCENT else Color.WHITE)
                 play.visibility = if (it.isVideo) View.VISIBLE else View.GONE
                 val ready = full.get(key)
@@ -2338,14 +2349,14 @@ class MainActivity : ComponentActivity() {
                         setMargins(0, dp(4), dp(4), 0)
                     })
                     frame.addView(bar, android.widget.FrameLayout.LayoutParams(-1, dp(6), Gravity.BOTTOM))
-                    // žlutá fajfka = Neodesílat (zůstane jen v telefonu)
                     val skipTag = TextView(this@MainActivity).apply {
-                        text = "✓"; textSize = 13f; gravity = Gravity.CENTER
+                        text = "NEODESÍLAT"; textSize = 10f
                         setTypeface(null, android.graphics.Typeface.BOLD)
                         setTextColor(Color.BLACK)
-                        setBackgroundResource(R.drawable.skip_badge)
+                        setBackgroundColor(ACCENT)
+                        setPadding(dp(4), dp(1), dp(4), dp(1))
                     }
-                    frame.addView(skipTag, android.widget.FrameLayout.LayoutParams(dp(22), dp(22), Gravity.TOP or Gravity.START).apply {
+                    frame.addView(skipTag, android.widget.FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
                         setMargins(dp(4), dp(4), 0, 0)
                     })
                     h = Holder(img, badge, check, status, bar, skipTag)
