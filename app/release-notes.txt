@@ -1,1 +1,1 @@
-Galerie: po přesunu fotek zůstaneš ve složce, ze které jsi je přesouval.
+Nová ikona aplikace: žlutá složka s objektivem.
