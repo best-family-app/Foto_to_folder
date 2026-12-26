@@ -1,2 +1,1 @@
-Prohlížení fotek bez problikávání – sousední fotky se načítají předem.
-Po aktualizaci se stažený instalační soubor sám smaže; seznam odeslaných se čistí od smazaných souborů.
+Menší instalační soubor – jen pro 64bitové procesory ARM (všechny současné telefony Samsung).
