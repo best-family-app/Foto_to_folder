@@ -1,2 +1,1 @@
-Aktualizace: stahování pokračuje i po zavření okna O aplikaci; po návratu je vidět průběh nebo tlačítko Nainstalovat. Instalace se sama nespustí – po stažení se aplikace zeptá.
-Stažený instalační soubor zůstává – po zastavení Automatickým blokováním se nestahuje znovu.
+Okno „Kam ukládat“ pozastaví kameru stejně jako nastavení a galerie.
