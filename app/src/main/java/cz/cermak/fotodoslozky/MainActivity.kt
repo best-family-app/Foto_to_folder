@@ -1465,6 +1465,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                     .setNegativeButton("Zrušit", null)
                                     .show()
+                                    .pauseCamera()
                             }
                             1 -> setSub("")
                             else -> setSub(names[i - 2])
@@ -1472,6 +1473,7 @@ class MainActivity : ComponentActivity() {
                     }
                     .setNegativeButton("Zavřít", null)
                     .show()
+                    .pauseCamera()
             }
         }
     }
