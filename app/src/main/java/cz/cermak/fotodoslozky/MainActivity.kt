@@ -2582,6 +2582,97 @@ class MainActivity : ComponentActivity() {
         e.message ?: e.javaClass.simpleName
     }
 
+    // stav aktualizace – drží se v aktivitě, aby stahování běželo dál i po zavření okna O aplikaci
+    private var updInfo: UpdateInfo? = null
+    private var updDownloading = false
+    private var updPct = 0
+    private var updError: String? = null
+    /** Překreslí otevřené okno O aplikaci (null = okno je zavřené). */
+    private var updListener: (() -> Unit)? = null
+
+    private fun requestInstallPermission(): Boolean {
+        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            AlertDialog.Builder(this)
+                .setMessage("Pro instalaci aktualizace povol aplikaci Foto do složky „Instalovat neznámé aplikace“. Pak se vrať a ťukni znovu na Aktualizovat.")
+                .setPositiveButton("Otevřít nastavení") { _, _ ->
+                    runCatching {
+                        startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+                    }
+                }
+                .setNegativeButton("Zrušit", null)
+                .show()
+            return false
+        }
+        return true
+    }
+
+    /** Stáhne APK na pozadí (pokračuje i po zavření okna). Instalace se spustí jen se souhlasem. */
+    private fun startUpdateDownload(u: UpdateInfo) {
+        if (updDownloading) return
+        updDownloading = true
+        updPct = 0
+        updError = null
+        updListener?.invoke()
+        Thread {
+            try {
+                val dir = java.io.File(cacheDir, "update").apply { mkdirs() }
+                val f = updateApkFile()
+                // stahovat do dočasného souboru, aby po přerušení nezůstal neúplný instalační soubor
+                val part = java.io.File(dir, "FotoDoSlozky.apk.part")
+                val c = httpGet(UPDATE_APK_URL)
+                try {
+                    val total = c.contentLengthLong
+                    var read = 0L
+                    c.inputStream.use { inp ->
+                        part.outputStream().use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = inp.read(buf)
+                                if (n < 0) break
+                                out.write(buf, 0, n)
+                                read += n
+                                val pct = if (total > 0) (read * 100 / total).toInt() else 0
+                                if (pct != updPct) {
+                                    updPct = pct
+                                    runOnUiThread { updListener?.invoke() }
+                                }
+                            }
+                        }
+                    }
+                } finally {
+                    c.disconnect()
+                }
+                if (f.exists()) f.delete()
+                if (!part.renameTo(f)) throw java.io.IOException("soubor nejde uložit")
+                runOnUiThread {
+                    updDownloading = false
+                    val open = updListener
+                    if (open != null) {
+                        // okno je otevřené → rovnou instalace
+                        open()
+                        launchInstall(f)?.let { err -> updError = "Instalaci nejde spustit: $err"; open() }
+                    } else {
+                        // okno je zavřené → jen se zeptat
+                        AlertDialog.Builder(this)
+                            .setTitle("Aktualizace stažená")
+                            .setMessage("Verze ${u.name} je připravená. Před instalací vypni Automatické blokování.")
+                            .setPositiveButton("Nainstalovat") { _, _ ->
+                                launchInstall(f)?.let { err -> Toast.makeText(this, "Instalaci nejde spustit: $err", Toast.LENGTH_LONG).show() }
+                            }
+                            .setNegativeButton("Později", null)
+                            .show()
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    updDownloading = false
+                    updError = "Stažení selhalo: ${e.message ?: e.javaClass.simpleName}"
+                    updListener?.invoke()
+                }
+            }
+        }.start()
+    }
+
     /** O aplikaci: verze a aktualizace z GitHubu (stažení APK a systémová instalace). */
     private fun showAbout() {
         val box = LinearLayout(this).apply {
@@ -2609,120 +2700,81 @@ class MainActivity : ComponentActivity() {
         box.addView(sNote("Před instalací aktualizace dočasně vypni Samsung Automatické blokování (Nastavení → Zabezpečení a soukromí → Automatické blokování) a po instalaci ho zase zapni."))
         box.addView(blockBtn)
 
-        var info: UpdateInfo? = null
+        var checking = false
+        /** Zobrazí aktuální stav (i když stahování běží z dřívějška). */
+        fun render() {
+            val u = updInfo
+            checkBtn.isEnabled = !checking && !updDownloading
+            when {
+                updDownloading -> {
+                    bar.visibility = View.VISIBLE
+                    bar.progress = updPct
+                    status.text = "Stahuji verzi ${u?.name ?: ""}… $updPct %  (můžeš okno zavřít, stahování poběží dál)"
+                    updateBtn.visibility = View.VISIBLE
+                    updateBtn.isEnabled = false
+                    updateBtn.text = "Stahuji…"
+                }
+                u != null && u.code > currentVersionCode() -> {
+                    bar.visibility = View.GONE
+                    val ready = downloadedApkVersion() == u.code
+                    status.text = updError?.let { "✘ $it" }
+                        ?: if (ready) "Verze ${u.name} je stažená – ťukni na Nainstalovat." else "K dispozici je verze ${u.name}."
+                    notes.text = u.notes
+                    notes.visibility = if (u.notes.isNotEmpty()) View.VISIBLE else View.GONE
+                    updateBtn.visibility = View.VISIBLE
+                    updateBtn.isEnabled = true
+                    updateBtn.text = if (ready) "Nainstalovat ${u.name} (už staženo)" else "Aktualizovat na ${u.name}"
+                }
+                u != null -> {
+                    bar.visibility = View.GONE
+                    status.text = updError?.let { "✘ $it" } ?: "Máš nejnovější verzi (${versionName()})."
+                    notes.visibility = View.GONE
+                    updateBtn.visibility = View.GONE
+                }
+                else -> {
+                    bar.visibility = View.GONE
+                    status.text = updError?.let { "✘ $it" } ?: ""
+                    updateBtn.visibility = View.GONE
+                }
+            }
+        }
+
         checkBtn.setOnClickListener {
-            checkBtn.isEnabled = false
+            checking = true
+            updError = null
             status.text = "Zjišťuji…"
+            render()
             Thread {
                 val res = runCatching { fetchUpdateInfo() }
                 runOnUiThread {
-                    checkBtn.isEnabled = true
-                    res.onSuccess { u ->
-                        info = u
-                        if (u.code > currentVersionCode()) {
-                            status.text = "K dispozici je verze ${u.name}."
-                            notes.text = u.notes
-                            notes.visibility = if (u.notes.isNotEmpty()) View.VISIBLE else View.GONE
-                            updateBtn.text = if (downloadedApkVersion() == u.code) "Nainstalovat ${u.name} (už staženo)"
-                            else "Aktualizovat na ${u.name}"
-                            updateBtn.visibility = View.VISIBLE
-                        } else {
-                            status.text = "Máš nejnovější verzi (${versionName()})."
-                            notes.visibility = View.GONE
-                            updateBtn.visibility = View.GONE
-                        }
-                    }.onFailure { e ->
-                        status.text = "✘ Nepodařilo se zjistit: ${e.message ?: e.javaClass.simpleName}"
-                    }
+                    checking = false
+                    res.onSuccess { u -> updInfo = u }
+                        .onFailure { e -> updError = "Nepodařilo se zjistit: ${e.message ?: e.javaClass.simpleName}" }
+                    render()
                 }
             }.start()
         }
         updateBtn.setOnClickListener {
-            val u = info ?: return@setOnClickListener
-            if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
-                AlertDialog.Builder(this)
-                    .setMessage("Pro instalaci aktualizace povol aplikaci Foto do složky „Instalovat neznámé aplikace“. Pak se vrať a ťukni znovu na Aktualizovat.")
-                    .setPositiveButton("Otevřít nastavení") { _, _ ->
-                        runCatching {
-                            startActivity(
-                                Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
-                            )
-                        }
-                    }
-                    .setNegativeButton("Zrušit", null)
-                    .show()
-                return@setOnClickListener
-            }
+            val u = updInfo ?: return@setOnClickListener
+            if (updDownloading || !requestInstallPermission()) return@setOnClickListener
             if (downloadedApkVersion() == u.code) {
                 // instalační soubor zůstal z minula (např. instalaci zastavilo Automatické blokování)
-                status.text = "Soubor je už stažený – potvrď instalaci v okně Androidu."
-                launchInstall(updateApkFile())?.let { err -> status.text = "✘ Instalaci nejde spustit: $err" }
+                updError = null
+                status.text = "Potvrď instalaci v okně Androidu."
+                launchInstall(updateApkFile())?.let { err -> updError = "Instalaci nejde spustit: $err"; render() }
                 return@setOnClickListener
             }
-            updateBtn.isEnabled = false
-            checkBtn.isEnabled = false
-            bar.progress = 0
-            bar.visibility = View.VISIBLE
-            status.text = "Stahuji verzi ${u.name}…"
-            Thread {
-                try {
-                    val dir = java.io.File(cacheDir, "update").apply { mkdirs() }
-                    val f = updateApkFile()
-                    // stahovat do dočasného souboru, aby po přerušení nezůstal neúplný instalační soubor
-                    val part = java.io.File(dir, "FotoDoSlozky.apk.part")
-                    val c = httpGet(UPDATE_APK_URL)
-                    try {
-                        val total = c.contentLengthLong
-                        var read = 0L
-                        var lastPct = -1
-                        c.inputStream.use { inp ->
-                            part.outputStream().use { out ->
-                                val buf = ByteArray(64 * 1024)
-                                while (true) {
-                                    val n = inp.read(buf)
-                                    if (n < 0) break
-                                    out.write(buf, 0, n)
-                                    read += n
-                                    val pct = if (total > 0) (read * 100 / total).toInt() else 0
-                                    if (pct != lastPct) {
-                                        lastPct = pct
-                                        runOnUiThread {
-                                            bar.progress = pct
-                                            status.text = "Stahuji verzi ${u.name}… $pct %"
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } finally {
-                        c.disconnect()
-                    }
-                    if (f.exists()) f.delete()
-                    if (!part.renameTo(f)) throw java.io.IOException("soubor nejde uložit")
-                    runOnUiThread {
-                        status.text = "Staženo. Potvrď instalaci v okně Androidu. Když instalaci zastaví Automatické blokování, vypni ho a ťukni znovu – už se nebude stahovat."
-                        updateBtn.isEnabled = true
-                        checkBtn.isEnabled = true
-                        updateBtn.text = "Nainstalovat ${u.name} (už staženo)"
-                        launchInstall(f)?.let { err -> status.text = "✘ Instalaci nejde spustit: $err" }
-                    }
-                } catch (e: Exception) {
-                    runOnUiThread {
-                        bar.visibility = View.GONE
-                        updateBtn.isEnabled = true
-                        checkBtn.isEnabled = true
-                        status.text = "✘ Stažení selhalo: ${e.message ?: e.javaClass.simpleName}"
-                    }
-                }
-            }.start()
+            startUpdateDownload(u)
         }
 
+        updListener = { render() }
+        render()
         AlertDialog.Builder(this)
             .setTitle("O aplikaci")
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Zavřít", null)
             .show()
-            .pauseCamera()
+            .pauseCamera { updListener = null }
     }
 
     /** Seznam serverových profilů: výběr aktivního, úprava, přidání. */
