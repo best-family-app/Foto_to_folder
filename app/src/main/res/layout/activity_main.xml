@@ -68,78 +68,80 @@
 
             <TextView
                 android:id="@+id/folder"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:maxWidth="170dp"
+                android:background="@drawable/pill"
+                android:clickable="true"
+                android:drawablePadding="7dp"
+                android:ellipsize="end"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:paddingStart="12dp"
+                android:paddingEnd="14dp"
+                android:singleLine="true"
+                android:textColor="#FFFFFF"
+                android:textSize="15sp" />
+
+            <TextView
+                android:id="@+id/count"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:ellipsize="middle"
+                android:gravity="center"
                 android:singleLine="true"
-                android:textColor="#FFFFFF"
-                android:textSize="16sp"
-                android:textStyle="bold" />
+                android:textColor="#B3FFFFFF"
+                android:textSize="12sp" />
 
             <TextView
                 android:id="@+id/upload"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
+                android:layout_height="36dp"
                 android:background="@drawable/pill"
                 android:clickable="true"
+                android:drawablePadding="6dp"
                 android:focusable="true"
+                android:gravity="center_vertical"
                 android:paddingStart="12dp"
-                android:paddingTop="4dp"
-                android:paddingEnd="12dp"
-                android:paddingBottom="4dp"
-                android:text="⇪ Odeslat"
+                android:paddingEnd="14dp"
+                android:singleLine="true"
                 android:textColor="#FFFFFF"
                 android:textSize="15sp"
                 android:visibility="gone" />
-
-            <TextView
-                android:id="@+id/count"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="12dp"
-                android:background="@drawable/pill"
-                android:paddingStart="12dp"
-                android:paddingTop="4dp"
-                android:paddingEnd="12dp"
-                android:paddingBottom="4dp"
-                android:textColor="#FFFFFF"
-                android:textSize="15sp" />
         </LinearLayout>
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            android:gravity="center_vertical"
+            android:gravity="top"
             android:orientation="horizontal">
 
             <TextView
                 android:id="@+id/flash_mode"
-                style="@style/QuickButton"
-                android:text="⚡ vyp" />
+                style="@style/QuickButton" />
 
             <TextView
                 android:id="@+id/timer"
-                style="@style/QuickButton"
-                android:text="⏱ vyp" />
+                style="@style/QuickButton" />
 
             <TextView
                 android:id="@+id/ratio"
-                style="@style/QuickButton"
-                android:text="4:3" />
+                style="@style/QuickButton" />
 
             <TextView
                 android:id="@+id/hdr"
                 style="@style/QuickButton"
-                android:text="HDR"
                 android:visibility="gone" />
 
             <TextView
-                android:id="@+id/flip"
+                android:id="@+id/torch"
                 style="@style/QuickButton"
-                android:text="Zadní" />
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/settings"
+                style="@style/QuickButton" />
         </LinearLayout>
 
         <TextView
@@ -365,16 +367,40 @@
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
-            <Button
-                android:id="@+id/settings"
+            <!-- poslední fotka – ťuknutím galerie -->
+            <FrameLayout
+                android:id="@+id/thumb_box"
                 android:layout_width="0dp"
-                android:layout_height="56dp"
+                android:layout_height="64dp"
                 android:layout_weight="1"
-                android:background="@drawable/pill"
-                android:text="Nastavení"
-                android:textAllCaps="false"
-                android:textColor="#FFFFFF"
-                android:textSize="15sp" />
+                android:clickable="true"
+                android:focusable="true">
+
+                <ImageView
+                    android:id="@+id/last_thumb"
+                    android:layout_width="54dp"
+                    android:layout_height="54dp"
+                    android:layout_gravity="center"
+                    android:contentDescription="Galerie"
+                    android:scaleType="centerCrop" />
+
+                <TextView
+                    android:id="@+id/thumb_badge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center"
+                    android:layout_marginStart="26dp"
+                    android:layout_marginBottom="28dp"
+                    android:background="@drawable/chip_on"
+                    android:minWidth="20dp"
+                    android:gravity="center"
+                    android:paddingStart="5dp"
+                    android:paddingEnd="5dp"
+                    android:textColor="#000000"
+                    android:textSize="11sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+            </FrameLayout>
 
             <View
                 android:id="@+id/shutter"
@@ -387,18 +413,20 @@
                 android:contentDescription="Vyfotit"
                 android:focusable="true" />
 
-            <Button
-                android:id="@+id/torch"
+            <FrameLayout
                 android:layout_width="0dp"
-                android:layout_height="56dp"
-                android:layout_weight="1"
-                android:alpha="0.6"
-                android:background="@drawable/pill"
-                android:text="Světlo"
-                android:textAllCaps="false"
-                android:textColor="#FFFFFF"
-                android:textSize="15sp"
-                android:visibility="invisible" />
+                android:layout_height="64dp"
+                android:layout_weight="1">
+
+                <TextView
+                    android:id="@+id/flip"
+                    android:layout_width="54dp"
+                    android:layout_height="54dp"
+                    android:layout_gravity="center"
+                    android:clickable="true"
+                    android:contentDescription="Přepnout kameru"
+                    android:focusable="true" />
+            </FrameLayout>
         </LinearLayout>
     </LinearLayout>
 </FrameLayout>
