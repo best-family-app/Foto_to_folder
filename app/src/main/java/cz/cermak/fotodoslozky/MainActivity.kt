@@ -2002,7 +2002,8 @@ class MainActivity : ComponentActivity() {
         fun rebuildChips() {
             chipRow.removeAllViews()
             val groups = allItems.groupBy { it.dir }.toSortedMap()
-            chipScroll.visibility = if (groups.size > 1) View.VISIBLE else View.GONE
+            // vždy vidět, i s jedinou složkou – je jasné, odkud fotky jsou
+            chipScroll.visibility = if (groups.isNotEmpty()) View.VISIBLE else View.GONE
             fun chip(label: String, key: String?) = TextView(this).apply {
                 text = label
                 textSize = 13f
@@ -2017,8 +2018,17 @@ class MainActivity : ComponentActivity() {
                     refilter()
                 }
             }
-            chipRow.addView(chip("Vše (${allItems.size})", null))
-            for ((dir, list) in groups) chipRow.addView(chip("${dir.ifEmpty { "hlavní složka" }} (${list.size})", dir))
+            if (groups.size > 1) chipRow.addView(chip("Vše (${allItems.size})", null))
+            for ((dir, list) in groups) {
+                val c = chip("📁 ${dir.ifEmpty { "hlavní složka" }} (${list.size})", dir)
+                if (groups.size == 1) {
+                    // jediná složka: jen informace, zvýrazněná
+                    c.setTextColor(Color.BLACK)
+                    c.setBackgroundResource(R.drawable.chip_on)
+                    c.setOnClickListener(null)
+                }
+                chipRow.addView(c)
+            }
         }
 
         refilter = {
@@ -2232,7 +2242,7 @@ class MainActivity : ComponentActivity() {
                 val it = items[idx]
                 val key = it.uri.toString()
                 title.text = "${idx + 1} / ${items.size}   ${if (it.isVideo) "▶ " else ""}${it.name}\n" +
-                    listOf(it.dir.ifEmpty { "/" }, fmtSize(it.size)).joinToString(" · ") +
+                    listOf("📁 " + it.dir.ifEmpty { "hlavní složka" }, fmtSize(it.size)).joinToString(" · ") +
                     (if (key in sending) " · čeká na odeslání" else "")
                 vSkipTag.visibility = if (it.skipped) View.VISIBLE else View.GONE
                 // přepínač: bílé „Odeslat“ = půjde na server, žluté „Neodesílat“ = zůstane jen v telefonu
@@ -3277,6 +3287,9 @@ class MainActivity : ComponentActivity() {
         }
         val wifi = CheckBox(this).apply { text = "Odesílat jen přes Wi-Fi"; isChecked = cfg.wifiOnly }
         val del = CheckBox(this).apply { text = "Po odeslání smazat z telefonu"; isChecked = cfg.deleteAfter }
+        val keepDates = CheckBox(this).apply {
+            text = "Na serveru ponechat složky podle data"; isChecked = cfg.keepDateDirs
+        }
         val note = TextView(this).apply {
             text = "Fotky a videa se ukládají do složky v telefonu. Na server je odešle až tlačítko ⇪ Odeslat nahoře – nic se neodesílá samo."
             setPadding(0, pad, 0, 0); textSize = 13f
@@ -3316,6 +3329,7 @@ class MainActivity : ComponentActivity() {
         box.addView(trust)
         box.addView(wifi)
         box.addView(del)
+        box.addView(keepDates)
         box.addView(note)
         updateType()
 
@@ -3333,6 +3347,7 @@ class MainActivity : ComponentActivity() {
                 trustAll = pr == Proto.FTPS && trust.isChecked,
                 wifiOnly = wifi.isChecked,
                 deleteAfter = del.isChecked,
+                keepDateDirs = keepDates.isChecked,
                 // otisk klíče platí jen pro stejný server
                 hostKey = if (pr == Proto.SFTP && (sameTarget || learnedKey != cfg.hostKey)) learnedKey ?: "" else ""
             )

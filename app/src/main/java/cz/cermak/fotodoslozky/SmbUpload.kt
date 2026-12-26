@@ -70,7 +70,8 @@ data class ServerCfg(
     val deleteAfter: Boolean = false,
     val wifiOnly: Boolean = true,
     val trustAll: Boolean = false,   // FTPS: přijmout i certifikát, který nejde ověřit (self-signed)
-    val hostKey: String = ""         // SFTP: otisk klíče serveru zapamatovaný při prvním spojení
+    val hostKey: String = "",        // SFTP: otisk klíče serveru zapamatovaný při prvním spojení
+    val keepDateDirs: Boolean = false // na serveru ponechat podsložky podle data (2026-12-26)
 ) {
     private val parts: List<String>
         get() = address.trim()
@@ -101,7 +102,7 @@ data class ServerCfg(
         .put("id", id).put("name", name).put("proto", proto.name).put("address", address)
         .put("domain", domain).put("user", user).put("password", password)
         .put("deleteAfter", deleteAfter).put("wifiOnly", wifiOnly)
-        .put("trustAll", trustAll).put("hostKey", hostKey)
+        .put("trustAll", trustAll).put("hostKey", hostKey).put("keepDateDirs", keepDateDirs)
 
     companion object {
         fun fromJson(o: JSONObject) = ServerCfg(
@@ -115,7 +116,8 @@ data class ServerCfg(
             deleteAfter = o.optBoolean("deleteAfter", false),
             wifiOnly = o.optBoolean("wifiOnly", true),
             trustAll = o.optBoolean("trustAll", false),
-            hostKey = o.optString("hostKey")
+            hostKey = o.optString("hostKey"),
+            keepDateDirs = o.optBoolean("keepDateDirs", false)
         )
     }
 }
@@ -214,8 +216,11 @@ object ServerSettings {
 
 /** Otevřené spojení se serverem. Cesty v [subDir] používají „/“. */
 interface Uploader {
-    /** Nahraje soubor (nejdřív jako .part, pak přejmenuje; při shodě názvu přidá (1), (2)…). Vrací cestu na serveru. */
-    fun upload(subDir: String, fileName: String, input: InputStream): String
+    /**
+     * Nahraje soubor (nejdřív jako .part, pak přejmenuje; při shodě názvu přidá (1), (2)…). Vrací cestu na serveru.
+     * [mtime] = čas pořízení (ms); když ho server umí nastavit, soubor ho dostane místo času odeslání.
+     */
+    fun upload(subDir: String, fileName: String, input: InputStream, mtime: Long = 0L): String
     /** Vytvoří cílovou složku, zapíše a smaže zkušební soubor. */
     fun probe()
 }
@@ -305,7 +310,7 @@ object Smb {
     }
 
     private class Up(val share: DiskShare, val cfg: ServerCfg) : Uploader {
-        override fun upload(subDir: String, fileName: String, input: InputStream): String {
+        override fun upload(subDir: String, fileName: String, input: InputStream, mtime: Long): String {
             val dir = join(cfg.basePath, subDir)
             ensureDirs(share, dir)
             val (base, ext) = Transfer.splitName(fileName)
@@ -322,6 +327,11 @@ object Smb {
             ).use { f ->
                 f.outputStream.use { out -> input.copyTo(out, 1 shl 16) }
                 f.rename(join(dir, finalName))
+                if (mtime > 0) runCatching {
+                    val t = com.hierynomus.msdtyp.FileTime.ofEpochMillis(mtime)
+                    val keep = com.hierynomus.msdtyp.FileTime(0)   // 0 = neměnit
+                    f.setFileInformation(com.hierynomus.msfscc.fileinformation.FileBasicInformation(t, keep, t, keep, 0L))
+                }
             }
             return "\\\\" + cfg.host + "\\" + cfg.share + "\\" + join(dir, finalName)
         }
@@ -398,7 +408,7 @@ object Ftp {
             if (!c.changeWorkingDirectory(path)) throw IOException("Složka $path není dostupná: ${c.replyString.trim()}")
         }
 
-        override fun upload(subDir: String, fileName: String, input: InputStream): String {
+        override fun upload(subDir: String, fileName: String, input: InputStream, mtime: Long): String {
             val dir = dirPath(subDir)
             ensureDirs(dir)
             // existence ověřit dotazem SIZE na konkrétní soubor (výpis složky přes datové spojení se u některých serverů zasekne)
@@ -409,6 +419,12 @@ object Ftp {
             val tmp = "$fileName.part"
             if (!c.storeFile(tmp, input)) throw IOException("Zápis $fileName selhal: ${c.replyString.trim()}")
             if (!c.rename(tmp, finalName)) throw IOException("Přejmenování $fileName selhalo: ${c.replyString.trim()}")
+            if (mtime > 0) runCatching {
+                // MFMT – čas pořízení (server ho nemusí podporovat, pak zůstane čas odeslání)
+                val f = java.text.SimpleDateFormat("yyyyMMddHHmmss", java.util.Locale.US)
+                f.timeZone = java.util.TimeZone.getTimeZone("UTC")
+                c.setModificationTime(finalName, f.format(java.util.Date(mtime)))
+            }
             return dir.trimEnd('/') + "/" + finalName
         }
 
@@ -502,7 +518,7 @@ object Sftp {
             }
         }
 
-        override fun upload(subDir: String, fileName: String, input: InputStream): String {
+        override fun upload(subDir: String, fileName: String, input: InputStream, mtime: Long): String {
             val dir = dirPath(subDir)
             ensureDirs(dir)
             val (base, ext) = Transfer.splitName(fileName)
@@ -512,6 +528,7 @@ object Sftp {
             val tmp = "$dir/$fileName.part"
             ch.put(input, tmp, ChannelSftp.OVERWRITE)
             ch.rename(tmp, "$dir/$finalName")
+            if (mtime > 0) runCatching { ch.setMtime("$dir/$finalName", (mtime / 1000).toInt()) }
             return "$dir/$finalName"
         }
 
@@ -928,7 +945,10 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
                     }
                     SyncStore.progress.postValue(SyncStore.Progress(item.uri.toString(), 0, "", i + 1, items.size,
                         (bytesBefore * 100 / totalBytes).toInt().coerceIn(0, 100)))
-                    lastPath = input.use { up.upload(item.dir, item.name, it) }
+                    // na serveru bez podsložek podle data (pokud není v profilu zapnuto jinak)
+                    val remoteDir = if (cfg.keepDateDirs) item.dir
+                    else item.dir.split('/').filter { it.isNotEmpty() && !Regex("\\d{4}-\\d{2}-\\d{2}").matches(it) }.joinToString("/")
+                    lastPath = input.use { up.upload(remoteDir, item.name, it, item.modified) }
                     bytesBefore += item.size
                     SyncStore.markSent(ctx, cfg.id, item.uri)
                     if (cfg.deleteAfter) runCatching { DocumentFile.fromSingleUri(ctx, item.uri)?.delete() }
