@@ -21,6 +21,7 @@ import android.os.ParcelFileDescriptor
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.DocumentsContract
 import android.text.InputType
 import android.util.Range
 import android.util.Size
@@ -1534,6 +1535,116 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Výběr cílové podsložky pro přesun ("" = hlavní složka). */
+    private fun pickMoveTarget(count: Int, onPick: (String) -> Unit) {
+        ioExecutor.execute {
+            val existing = runCatching {
+                treeDir()?.listFiles()?.filter { it.isDirectory && !(it.name ?: "").startsWith(".") }
+                    ?.mapNotNull { it.name }
+                    ?.filter { !DATE_DIR.matches(it) }
+            }.getOrNull() ?: emptyList()
+            runOnUiThread {
+                val recent = recentSubs().filter { it.safe() in existing }.map { it.safe() }
+                val names = (recent + existing.sortedBy { it.lowercase() }).distinct()
+                val labels = mutableListOf("➕ Nová podsložka…", "Hlavní složka (${treeDir()?.name ?: "složka"})")
+                names.forEach { labels += "📁 $it" }
+                AlertDialog.Builder(this)
+                    .setTitle(if (count == 1) "Přesunout do" else "Přesunout $count souborů do")
+                    .setItems(labels.toTypedArray()) { _, i ->
+                        when (i) {
+                            0 -> {
+                                val input = EditText(this).apply {
+                                    hint = "např. Zakázka 1234"
+                                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                                    setSingleLine(true)
+                                }
+                                AlertDialog.Builder(this)
+                                    .setTitle("Nová podsložka")
+                                    .setView(LinearLayout(this).apply {
+                                        setPadding(dp(20), dp(8), dp(20), 0)
+                                        addView(input, LinearLayout.LayoutParams(-1, -2))
+                                    })
+                                    .setPositiveButton("Přesunout") { _, _ ->
+                                        val v = input.text.toString().trim().safe()
+                                        if (v.isNotEmpty()) onPick(v)
+                                    }
+                                    .setNegativeButton("Zrušit", null)
+                                    .show()
+                                    .pauseCamera()
+                            }
+                            1 -> onPick("")
+                            else -> onPick(names[i - 2])
+                        }
+                    }
+                    .setNegativeButton("Zrušit", null)
+                    .show()
+                    .pauseCamera()
+            }
+        }
+    }
+
+    /** Najde (a případně vytvoří) podsložku podle relativní cesty „A/B“. */
+    private fun dirFor(tree: DocumentFile, rel: String, create: Boolean): DocumentFile? {
+        var dir = tree
+        if (rel.isEmpty()) return dir
+        for (part in rel.split("/")) {
+            dir = dir.findFile(part)?.takeIf { it.isDirectory }
+                ?: (if (create) dir.createDirectory(part) else null)
+                ?: return null
+        }
+        return dir
+    }
+
+    /**
+     * Přesune soubory do podsložky [sub] (složka podle data se zachová). Stejný název v cíli → _1, _2…
+     * Vrací (přesunuto, nepodařilo se). Volat mimo hlavní vlákno.
+     */
+    private fun moveFiles(list: List<SyncStore.Item>, sub: String): Pair<Int, Int> {
+        val tree = treeDir() ?: return 0 to list.size
+        var ok = 0
+        var fail = 0
+        subDirCache.clear()
+        for (item in list) {
+            try {
+                val date = item.dir.substringAfterLast('/').takeIf { DATE_DIR.matches(it) } ?: ""
+                val destRel = listOf(sub, date).filter { it.isNotEmpty() }.joinToString("/")
+                if (destRel == item.dir) { ok++; continue }
+                val src = dirFor(tree, item.dir, false) ?: throw IllegalStateException("původní složka nenalezena")
+                val dest = dirFor(tree, destRel, true) ?: throw IllegalStateException("cílovou složku nelze vytvořit")
+                // volný název v cíli
+                var name = item.name
+                if (dest.findFile(name) != null) {
+                    val base = name.substringBeforeLast('.'); val ext = name.substringAfterLast('.', "")
+                    var n = 1
+                    do {
+                        name = if (ext.isEmpty()) "${base}_$n" else "${base}_$n.$ext"
+                        n++
+                    } while (dest.findFile(name) != null || (name != item.name && src.findFile(name) != null))
+                }
+                var cur = item.uri
+                if (name != item.name) {
+                    cur = DocumentsContract.renameDocument(contentResolver, cur, name) ?: throw IllegalStateException("přejmenování selhalo")
+                }
+                val moved = runCatching { DocumentsContract.moveDocument(contentResolver, cur, src.uri, dest.uri) }.getOrNull()
+                    ?: run {
+                        // úložiště přesun neumí → zkopírovat a původní smazat
+                        val mime = contentResolver.getType(cur) ?: if (item.isVideo) "video/mp4" else "image/jpeg"
+                        val nf = dest.createFile(mime, name) ?: throw IllegalStateException("kopie selhala")
+                        contentResolver.openInputStream(cur)!!.use { i ->
+                            contentResolver.openOutputStream(nf.uri)!!.use { o -> i.copyTo(o, 256 * 1024) }
+                        }
+                        DocumentsContract.deleteDocument(contentResolver, cur)
+                        nf.uri
+                    }
+                SyncStore.moveState(this, item.uri, moved)
+                ok++
+            } catch (_: Exception) {
+                fail++
+            }
+        }
+        return ok to fail
+    }
+
     private fun updateUploadBtn() {
         val n = SyncStore.pending.value ?: 0
         val busy = SyncStore.running.value == true
@@ -1655,13 +1766,14 @@ class MainActivity : ComponentActivity() {
         val btnAll = barBtn("Vše")
         val btnDel = barBtn("Smazat")
         val btnSkip = barBtn("Neodesílat")
+        val btnMove = barBtn("📁")
         val btnSendSel = barBtn("Odeslat")
         val selBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), 0, dp(8), 0)
             visibility = View.GONE
-            addView(selCount); addView(btnAll); addView(btnDel); addView(btnSkip); addView(btnSendSel)
+            addView(selCount); addView(btnAll); addView(btnMove); addView(btnDel); addView(btnSkip); addView(btnSendSel)
         }
 
         val grid = android.widget.GridView(this).apply {
@@ -1761,13 +1873,40 @@ class MainActivity : ComponentActivity() {
             adapter.notifyDataSetChanged()
         }
 
-        fun reload() {
+        fun reload(after: () -> Unit = {}) {
             ioExecutor.execute {
                 val list = SyncStore.scan(this, listId())
                 runOnUiThread {
                     allItems.clear(); allItems.addAll(list)
                     sending.retainAll(list.map { it.uri.toString() }.toSet())
                     refilter()
+                    after()
+                }
+            }
+        }
+
+        /** Přesunout vybrané fotky do jiné podsložky v telefonu (stav odeslání zůstává). */
+        fun moveItems(list0: List<SyncStore.Item>, after: () -> Unit = {}) {
+            val list = list0.filter { it.uri.toString() !in sending }
+            if (list.isEmpty()) {
+                Toast.makeText(this, "Soubory se právě odesílají – nejde je přesunout", Toast.LENGTH_SHORT).show()
+                return
+            }
+            pickMoveTarget(list.size) { sub ->
+                ioExecutor.execute {
+                    val r = moveFiles(list, sub)
+                    val sentSomewhere = list.any { SyncStore.isSentAnywhere(this, it.uri) }
+                    runOnUiThread {
+                        selected.clear()
+                        Toast.makeText(
+                            this,
+                            "Přesunuto: ${r.first}" + (if (r.second > 0) ", nepodařilo se: ${r.second}" else "") +
+                                (if (sentSomewhere) "\nNa serveru už odeslané fotky zůstaly na původním místě." else ""),
+                            Toast.LENGTH_LONG
+                        ).show()
+                        reload(after)
+                        refreshPending()
+                    }
                 }
             }
         }
@@ -1873,6 +2012,7 @@ class MainActivity : ComponentActivity() {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             val vDel = vBtn("Smazat")
+            val vMove = vBtn("📁 Přesun")
             val vSkip = vBtn("Odeslat")
             val vSend = vBtn("⇪ Hned").apply { setTextColor(ACCENT) }
             val vClose = vBtn("Zavřít")
@@ -1882,6 +2022,7 @@ class MainActivity : ComponentActivity() {
                 // rezerva dole, kdyby se systémová lišta na chvíli ukázala
                 setPadding(dp(8), dp(24), dp(8), dp(56))
                 addView(vDel)
+                addView(vMove)
                 if (target != null) { addView(vSkip); addView(vSend) }
                 addView(vClose)
             }
@@ -1969,6 +2110,10 @@ class MainActivity : ComponentActivity() {
                 val it = items.getOrNull(idx) ?: return@setOnClickListener
                 toggleSkip(listOf(it))
                 show()
+            }
+            vMove.setOnClickListener {
+                val it = items.getOrNull(idx) ?: return@setOnClickListener
+                moveItems(listOf(it)) { show() }
             }
             vSend.setOnClickListener {
                 val it = items.getOrNull(idx) ?: return@setOnClickListener
@@ -2132,6 +2277,7 @@ class MainActivity : ComponentActivity() {
             adapter.notifyDataSetChanged()
         }
         btnDel.setOnClickListener { deleteItems(items.filter { it.uri.toString() in selected }) }
+        btnMove.setOnClickListener { moveItems(items.filter { it.uri.toString() in selected }) }
         btnSkip.setOnClickListener { toggleSkip(items.filter { it.uri.toString() in selected }) }
         btnSendSel.setOnClickListener {
             if (sendItems(items.filter { it.uri.toString() in selected })) {
@@ -3104,6 +3250,7 @@ class MainActivity : ComponentActivity() {
         const val KEY_MODE = "mode"
         const val KEY_TIMER = "timer"
         const val KEY_PALM = "palmGesture"
+        val DATE_DIR = Regex("\\d{4}-\\d{2}-\\d{2}")
         const val KEY_HDR = "hdr"
         const val KEY_LEVEL = "level"
         const val KEY_HOLD = "hold"

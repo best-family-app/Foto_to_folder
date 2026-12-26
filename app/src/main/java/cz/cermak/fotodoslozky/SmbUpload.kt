@@ -567,7 +567,12 @@ object SyncStore {
     /** Zvýší se po každé změně – seznam se podle toho obnoví. */
     val changed = MutableLiveData(0)
 
-    private class State(val sent: MutableSet<String> = mutableSetOf(), val skip: MutableSet<String> = mutableSetOf())
+    /** fp = „název|velikost“ souboru – podle něj se stav najde i po ručním přesunu do jiné složky. */
+    private class State(
+        val sent: MutableSet<String> = mutableSetOf(),
+        val skip: MutableSet<String> = mutableSetOf(),
+        val fp: MutableMap<String, String> = mutableMapOf()
+    )
 
     private var state: MutableMap<String, State>? = null
 
@@ -587,6 +592,7 @@ object SyncStore {
                     val s = State()
                     arr(p.getJSONObject(k).optJSONArray("sent"), s.sent)
                     arr(p.getJSONObject(k).optJSONArray("skip"), s.skip)
+                    p.getJSONObject(k).optJSONObject("fp")?.let { f -> for (u in f.keys()) s.fp[u] = f.getString(u) }
                     m[k] = s
                 }
             } else {
@@ -606,7 +612,9 @@ object SyncStore {
     private fun save(ctx: Context) {
         val p = JSONObject()
         ensure(ctx).forEach { (k, s) ->
-            p.put(k, JSONObject().put("sent", JSONArray(s.sent.toList())).put("skip", JSONArray(s.skip.toList())))
+            val fp = JSONObject()
+            s.fp.forEach { (u, v) -> fp.put(u, v) }
+            p.put(k, JSONObject().put("sent", JSONArray(s.sent.toList())).put("skip", JSONArray(s.skip.toList())).put("fp", fp))
         }
         ctx.applicationContext.filesDir.resolve(FILE).writeText(JSONObject().put("v", 2).put("p", p).toString())
     }
@@ -627,19 +635,91 @@ object SyncStore {
     @Synchronized
     fun isSkipped(ctx: Context, profileId: String, uri: Uri): Boolean = uri.toString() in of(ctx, profileId).skip
 
+    /** „název|velikost“ souboru (null = nejde zjistit). */
+    private fun fpOf(ctx: Context, uri: Uri): String? = runCatching {
+        ctx.contentResolver.query(
+            uri, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_SIZE),
+            null, null, null
+        )?.use { c -> if (c.moveToFirst() && !c.isNull(0)) "${c.getString(0)}|${c.getLong(1)}" else null }
+    }.getOrNull()
+
     @Synchronized
     fun markSent(ctx: Context, profileId: String, uri: Uri) {
         val s = of(ctx, profileId)
         s.sent.add(uri.toString())
         s.skip.remove(uri.toString())
+        fpOf(ctx, uri)?.let { s.fp[uri.toString()] = it }
         save(ctx)
+    }
+
+    /** Byl soubor odeslaný na některý server? */
+    @Synchronized
+    fun isSentAnywhere(ctx: Context, uri: Uri): Boolean = ensure(ctx).values.any { uri.toString() in it.sent }
+
+    /** Soubor přesunutý v aplikaci: stav (odesláno / neodesílat) přejde na nové umístění. */
+    @Synchronized
+    fun moveState(ctx: Context, from: Uri, to: Uri) {
+        val a = from.toString(); val b = to.toString()
+        var changed = false
+        for (s in ensure(ctx).values) {
+            if (s.sent.remove(a)) { s.sent.add(b); changed = true }
+            if (s.skip.remove(a)) { s.skip.add(b); changed = true }
+            s.fp.remove(a)?.let { s.fp[b] = it; changed = true }
+        }
+        if (changed) save(ctx)
+    }
+
+    /** Soubor nalezený při procházení složky. */
+    private class Raw(val uri: Uri, val name: String, val rel: String, val size: Long, val modified: Long, val isVideo: Boolean) {
+        val fp get() = "$name|$size"
+    }
+
+    /**
+     * Ručně přesunuté soubory (Soubory, PC): soubor zmizel z původního místa a jinde se objevil
+     * se stejným názvem a velikostí → převzít jeho stav. Jen když se složku podařilo projít celou.
+     */
+    @Synchronized
+    private fun reconcile(ctx: Context, files: List<Raw>) {
+        val seen = files.map { it.uri.toString() }.toHashSet()
+        var changed = false
+        for (s in ensure(ctx).values) {
+            // otisky známých souborů
+            for (f in files) {
+                val k = f.uri.toString()
+                if ((k in s.sent || k in s.skip) && s.fp[k] != f.fp) { s.fp[k] = f.fp; changed = true }
+            }
+            // zmizelé soubory se známým otiskem
+            val orphans = HashMap<String, ArrayDeque<String>>()
+            for (k in s.sent + s.skip) {
+                if (k in seen) continue
+                val fp = s.fp[k] ?: continue
+                orphans.getOrPut(fp) { ArrayDeque() }.add(k)
+            }
+            if (orphans.isEmpty()) continue
+            for (f in files) {
+                val k = f.uri.toString()
+                if (k in s.sent || k in s.skip) continue
+                val old = orphans[f.fp]?.removeFirstOrNull() ?: continue
+                if (s.sent.remove(old)) s.sent.add(k)
+                if (s.skip.remove(old)) s.skip.add(k)
+                s.fp.remove(old)
+                s.fp[k] = f.fp
+                changed = true
+            }
+        }
+        if (changed) save(ctx)
     }
 
     /** Označit / odznačit „Neodesílat“ (soubor zůstává v galerii). */
     @Synchronized
     fun setSkipped(ctx: Context, profileId: String, uris: Collection<Uri>, skip: Boolean) {
         val s = of(ctx, profileId)
-        uris.forEach { if (skip) s.skip.add(it.toString()) else s.skip.remove(it.toString()) }
+        uris.forEach {
+            if (skip) {
+                s.skip.add(it.toString())
+                if (it.toString() !in s.fp) fpOf(ctx, it)?.let { f -> s.fp[it.toString()] = f }
+            } else s.skip.remove(it.toString())
+        }
         save(ctx)
     }
 
@@ -659,7 +739,8 @@ object SyncStore {
     fun scan(ctx: Context, profileId: String?): List<Item> {
         if (profileId.isNullOrEmpty()) return emptyList()
         val tree = treeUri(ctx) ?: return emptyList()
-        val out = mutableListOf<Item>()
+        val raw = mutableListOf<Raw>()
+        var complete = true
         val cols = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
@@ -674,7 +755,7 @@ object SyncStore {
                 ctx.contentResolver.query(children, cols, null, null, null)
             } catch (e: Exception) {
                 null
-            } ?: return
+            } ?: run { complete = false; return }
             c.use {
                 while (it.moveToNext()) {
                     val id = it.getString(0) ?: continue
@@ -691,13 +772,15 @@ object SyncStore {
                     val size = if (it.isNull(3)) 0L else it.getLong(3)
                     if (size <= 0L) continue // právě se zapisuje
                     val uri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
-                    if (isSent(ctx, profileId, uri)) continue
-                    out += Item(uri, name, rel, size, if (it.isNull(4)) 0L else it.getLong(4), isVid, isSkipped(ctx, profileId, uri))
+                    raw += Raw(uri, name, rel, size, if (it.isNull(4)) 0L else it.getLong(4), isVid)
                 }
             }
         }
         walk(DocumentsContract.getTreeDocumentId(tree), "", 0)
-        return out.sortedByDescending { it.modified }
+        if (complete) reconcile(ctx, raw)
+        return raw.filter { !isSent(ctx, profileId, it.uri) }
+            .map { Item(it.uri, it.name, it.rel, it.size, it.modified, it.isVideo, isSkipped(ctx, profileId, it.uri)) }
+            .sortedByDescending { it.modified }
     }
 
     /** Všechny soubory ve složce (i podsložkách); null = složku se nepodařilo celou projít. */
@@ -737,6 +820,7 @@ object SyncStore {
         for (st in m.values) {
             if (st.sent.retainAll(existing)) changed = true
             if (st.skip.retainAll(existing)) changed = true
+            if (st.fp.keys.retainAll(existing)) changed = true
         }
         if (changed) save(ctx)
         return true
