@@ -1,1 +1,1 @@
-Štítek NEODESÍLAT zpět na miniaturách a nově i přes fotku v prohlížení. Přepínač ☐/☑ Neodesílat, tlačítko „Odeslat hned“.
+Galerie: název složky vždy v záhlaví. Na server bez složek podle data (lze zapnout v profilu serveru) a s časem pořízení fotky.
