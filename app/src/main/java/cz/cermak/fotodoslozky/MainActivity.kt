@@ -1857,6 +1857,7 @@ class MainActivity : ComponentActivity() {
         val allItems = mutableListOf<SyncStore.Item>()    // vše ve složce
         var dirFilter: String? = null                     // null = všechny podsložky
         var showSent = false                              // záložka Odeslané
+        var viewerRefresh: (() -> Unit)? = null           // otevřené prohlížení se obnoví po změně seznamu
         var mainBtnRef: Button? = null
         val chipRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -2078,6 +2079,7 @@ class MainActivity : ComponentActivity() {
                     allItems.clear(); allItems.addAll(list)
                     sending.retainAll(list.map { it.uri.toString() }.toSet())
                     refilter()
+                    viewerRefresh?.invoke()
                     after()
                 }
             }
@@ -2197,6 +2199,13 @@ class MainActivity : ComponentActivity() {
         /** Prohlížení přes celou obrazovku, švihnutím další / předchozí. */
         fun openViewer(start: Int) {
             var idx = start
+            // zobrazená fotka podle klíče – po odeslání / obnovení seznamu se pozice neztratí
+            var curKey: String? = items.getOrNull(start)?.uri?.toString()
+            fun sync() {
+                val k = curKey ?: return
+                val i = items.indexOfFirst { it.uri.toString() == k }
+                if (i >= 0) idx = i
+            }
             val dlg = android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
             val root = android.widget.FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
             val img = ZoomImageView(this)
@@ -2276,9 +2285,11 @@ class MainActivity : ComponentActivity() {
                     dlg.dismiss()
                     return
                 }
+                sync()
                 idx = idx.coerceIn(0, items.size - 1)
                 val it = items[idx]
                 val key = it.uri.toString()
+                curKey = key
                 title.text = "${idx + 1} / ${items.size}   ${if (it.isVideo) "▶ " else ""}${it.name}\n" +
                     listOf("📁 " + it.dir.ifEmpty { "hlavní složka" }, fmtSize(it.size)).joinToString(" · ") +
                     (if (key in sending) " · čeká na odeslání" else "")
@@ -2303,8 +2314,9 @@ class MainActivity : ComponentActivity() {
             }
 
             img.onSwipe = { d ->
+                sync()
                 val n = idx + d
-                if (n in items.indices) { idx = n; show() }
+                if (n in items.indices) { idx = n; curKey = items[n].uri.toString(); show() }
             }
             img.onTap = {
                 val v = if (bottom.visibility == View.VISIBLE) View.GONE else View.VISIBLE
@@ -2337,15 +2349,20 @@ class MainActivity : ComponentActivity() {
             }
             vSend.setOnClickListener {
                 val it = items.getOrNull(idx) ?: return@setOnClickListener
+                sync()
+                // další fotka (nebo předchozí, když byla poslední) – na ni se přeskočí
+                val next = items.getOrNull(idx + 1) ?: items.getOrNull(idx - 1)
                 if (sendItems(listOf(it))) {
                     Toast.makeText(this, "Odesílá se: ${it.name}", Toast.LENGTH_SHORT).show()
-                    if (idx < items.size - 1) idx++
+                    if (next != null) curKey = next.uri.toString()
                     show()
                 }
             }
             vClose.setOnClickListener { dlg.dismiss() }
 
             dlg.setContentView(root)
+            viewerRefresh = { if (dlg.isShowing) show() }
+            dlg.setOnDismissListener { viewerRefresh = null }
             dlg.show()
             // jako hlavní obrazovka: skrýt systémové lišty (vrátí se švihnutím od okraje)
             dlg.window?.let { w ->
