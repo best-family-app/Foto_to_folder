@@ -2003,19 +2003,141 @@ class MainActivity : ComponentActivity() {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
+    // ---------- nastavení: kategorie ----------
+
+    private fun versionName(): String =
+        runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?"
+
+    private fun summaryStorage(): String {
+        val sub = subName()
+        val folder = treeDir()?.name ?: "složka nevybraná"
+        return folder + (if (sub.isNotEmpty()) " / $sub" else "") +
+            " · ${prefs.getString(KEY_PREFIX, "foto")!!.ifBlank { "foto" }}_…, ${prefs.getString(KEY_PREFIX_VIDEO, "video")!!.ifBlank { "video" }}_…"
+    }
+
+    /** Vazba složka v telefonu → aktivní server. */
+    private fun summaryServers(): String {
+        val a = ServerSettings.active(this)?.takeIf { it.isValid } ?: return "Nenastaven – fotky zůstávají jen v telefonu"
+        val count = ServerSettings.all(this).size
+        val folder = treeDir()?.name ?: "?"
+        return "${a.title} (${a.proto.name}) · $folder/… → ${a.display.trimEnd('/', '\\')}/…" +
+            (if (count > 1) " · celkem $count servery" else "")
+    }
+
+    private fun summaryPhoto(): String {
+        val res = listOf("max. rozlišení", "~4 MPx", "~2 MPx")[prefs.getInt(KEY_PHOTO_RES, 0).coerceIn(0, 2)]
+        return "$res · JPEG ${prefs.getInt(KEY_JPEG, 95)} %" + if (prefs.getBoolean(KEY_FAST, true)) " · rychlé focení" else " · vyšší kvalita"
+    }
+
+    private fun summaryVideo(): String {
+        val q = listOf("4K", "Full HD", "HD", "SD")[prefs.getInt(KEY_VIDEO_Q, 1).coerceIn(0, 3)]
+        return "$q · ${prefs.getInt(KEY_FPS, 30)} fps" +
+            (if (prefs.getBoolean(KEY_STAB, true) && caps?.stabilization != false) " · stabilizace" else "") +
+            (if (prefs.getBoolean(KEY_AUDIO, true)) " · se zvukem" else " · bez zvuku")
+    }
+
+    private fun summaryControls(): String {
+        val hold = if (prefs.getInt(KEY_HOLD, HOLD_VIDEO) == HOLD_BURST) "sériové snímky" else "rychlé video"
+        return "Podržení spouště: $hold" + if (prefs.getBoolean(KEY_VIBRATE, true)) " · vibrace" else ""
+    }
+
+    private fun summaryDisplay(): String {
+        val l = mutableListOf<String>()
+        if (prefs.getBoolean(KEY_GRID, false)) l += "mřížka"
+        if (prefs.getBoolean(KEY_LEVEL, false)) l += "vodováha"
+        return if (l.isEmpty()) "Mřížka a vodováha vypnuté" else l.joinToString(" · ").replaceFirstChar { it.uppercase() }
+    }
+
+    /** Hlavní nastavení: seznam kategorií se souhrnem, ťuknutím se otevře kategorie. */
     private fun showSettings() {
         if (recording != null) return
-        val pad = dp(16)
+        val list = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(4), 0, dp(8))
+        }
+        lateinit var refresh: () -> Unit
+        fun row(title: String, summary: () -> String, open: () -> Unit) {
+            val sum = TextView(this).apply { textSize = 13f; alpha = 0.75f }
+            list.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(24), dp(12), dp(24), dp(12))
+                isClickable = true
+                isFocusable = true
+                setBackgroundResource(android.R.drawable.list_selector_background)
+                addView(TextView(this@MainActivity).apply {
+                    text = title; textSize = 17f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                })
+                addView(sum)
+                tag = summary
+                setOnClickListener { open() }
+            })
+            sum.text = summary()
+        }
+        refresh = {
+            for (i in 0 until list.childCount) {
+                val r = list.getChildAt(i) as LinearLayout
+                @Suppress("UNCHECKED_CAST")
+                val f = (r.tag as? (() -> String)) ?: continue
+                (r.getChildAt(1) as TextView).text = f()
+            }
+        }
+        row("Ukládání", ::summaryStorage) { showStorageSettings(refresh) }
+        row("Servery", ::summaryServers) { showServerSettings() }
+        row("Fotky", ::summaryPhoto) { showPhotoSettings(refresh) }
+        row("Video", ::summaryVideo) { showVideoSettings(refresh) }
+        row("Ovládání", ::summaryControls) { showControlSettings(refresh) }
+        row("Zobrazení", ::summaryDisplay) { showDisplaySettings(refresh) }
+        row("O aplikaci", { "Foto do složky ${versionName()}" }) { showAbout() }
+
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("Nastavení")
+            .setView(ScrollView(this).apply { addView(list) })
+            .setNegativeButton("Zavřít", null)
+            .show()
+            .pauseCamera()
+        // po návratu z kategorie nebo serverů obnovit souhrny
+        dlg.window?.decorView?.viewTreeObserver?.addOnWindowFocusChangeListener { focus -> if (focus) refresh() }
+    }
+
+    /** Okno jedné kategorie: změny se uloží při zavření. */
+    private fun categoryDialog(title: String, onClosed: () -> Unit, build: (LinearLayout) -> (() -> Unit)) {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad / 2, pad, 0)
+            setPadding(dp(16), dp(8), dp(16), 0)
         }
-        fun label(t: String) = TextView(this).apply { text = t; setPadding(0, pad, 0, 0) }
-        fun spinner(items: List<String>, sel: Int) = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, items)
-            setSelection(sel.coerceIn(0, items.size - 1))
-        }
+        val save = build(box)
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Hotovo", null)
+            .show()
+            .pauseCamera {
+                save()
+                onClosed()
+            }
+    }
 
+    private fun sLabel(t: String) = TextView(this).apply { text = t; setPadding(0, dp(14), 0, 0) }
+    private fun sNote(t: String) = TextView(this).apply { text = t; textSize = 12f; alpha = 0.7f; setPadding(0, dp(4), 0, 0) }
+    private fun sSpinner(items: List<String>, sel: Int) = Spinner(this).apply {
+        adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, items)
+        setSelection(sel.coerceIn(0, items.size - 1))
+    }
+    private fun sCheck(t: String, on: Boolean) = CheckBox(this).apply { text = t; isChecked = on }
+
+    private fun showStorageSettings(onClosed: () -> Unit) = categoryDialog("Ukládání", onClosed) { box ->
+        val folderInfo = sNote("Složka v telefonu: " + (treeDir()?.name ?: "nevybraná"))
+        val folderBtn = Button(this).apply {
+            text = "Změnit složku…"
+            setOnClickListener { pickFolder.launch(treeUri()) }
+        }
+        val sub = EditText(this).apply {
+            setText(prefs.getString(KEY_SUB, "")); hint = "např. Zakázka 1234 (prázdné = žádná)"
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        val byDate = sCheck("Podsložka podle data (" + SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) + ")",
+            prefs.getBoolean(KEY_BY_DATE, false))
         val prefix = EditText(this).apply {
             setText(prefs.getString(KEY_PREFIX, "foto")); hint = "foto"
             inputType = InputType.TYPE_CLASS_TEXT
@@ -2024,117 +2146,135 @@ class MainActivity : ComponentActivity() {
             setText(prefs.getString(KEY_PREFIX_VIDEO, "video")); hint = "video"
             inputType = InputType.TYPE_CLASS_TEXT
         }
-        val sub = EditText(this).apply {
-            setText(prefs.getString(KEY_SUB, "")); hint = "např. Zakázka 1234 (prázdné = žádná)"
-            inputType = InputType.TYPE_CLASS_TEXT
+        box.addView(folderInfo)
+        box.addView(folderBtn)
+        box.addView(sLabel("Podsložka"))
+        box.addView(sub)
+        box.addView(byDate)
+        box.addView(sNote("Stejná struktura podsložek se vytvoří i na serveru."))
+        box.addView(sLabel("Začátek názvu fotek"))
+        box.addView(prefix)
+        box.addView(sLabel("Začátek názvu videí"))
+        box.addView(prefixVideo)
+        val save: () -> Unit = {
+            prefs.edit()
+                .putString(KEY_SUB, sub.text.toString().trim())
+                .putBoolean(KEY_BY_DATE, byDate.isChecked)
+                .putString(KEY_PREFIX, prefix.text.toString().trim())
+                .putString(KEY_PREFIX_VIDEO, prefixVideo.text.toString().trim())
+                .apply()
+            subDirCache.clear()
+            updateFolderLabel()
+            refreshPending()
         }
-        val byDate = CheckBox(this).apply {
-            text = "Podsložka podle data (" + SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) + ")"
-            isChecked = prefs.getBoolean(KEY_BY_DATE, false)
-        }
+        save
+    }
 
-        val photoRes = spinner(listOf("Maximální", "Střední (~4 MPx)", "Nízká (~2 MPx)"), prefs.getInt(KEY_PHOTO_RES, 0))
+    private fun showPhotoSettings(onClosed: () -> Unit) = categoryDialog("Fotky", onClosed) { box ->
+        val photoRes = sSpinner(listOf("Maximální", "Střední (~4 MPx)", "Nízká (~2 MPx)"), prefs.getInt(KEY_PHOTO_RES, 0))
         val jpegValues = listOf(100, 95, 90, 85, 75)
-        val jpeg = spinner(
+        val jpeg = sSpinner(
             listOf("100 % (nejlepší, největší soubory)", "95 %", "90 %", "85 %", "75 % (nejmenší soubory)"),
             jpegValues.indexOf(prefs.getInt(KEY_JPEG, 95)).let { if (it < 0) 1 else it }
         )
-        val fast = CheckBox(this).apply {
-            text = "Rychlé focení (vypnuto = vyšší kvalita, pomalejší)"
-            isChecked = prefs.getBoolean(KEY_FAST, true)
-        }
-        val videoQ = spinner(listOf("4K (UHD 2160p)", "Full HD 1080p", "HD 720p", "SD 480p"), prefs.getInt(KEY_VIDEO_Q, 1))
-        val audio = CheckBox(this).apply { text = "Nahrávat zvuk u videa"; isChecked = prefs.getBoolean(KEY_AUDIO, true) }
-        val vib = CheckBox(this).apply { text = "Zavibrovat po uložení"; isChecked = prefs.getBoolean(KEY_VIBRATE, true) }
-        val gridCb = CheckBox(this).apply { text = "Mřížka (třetiny)"; isChecked = prefs.getBoolean(KEY_GRID, false) }
-        val levelCb = CheckBox(this).apply { text = "Vodováha"; isChecked = prefs.getBoolean(KEY_LEVEL, false) }
-        val hold = spinner(listOf("Rychlé video", "Sériové snímky"), prefs.getInt(KEY_HOLD, HOLD_VIDEO))
-        val zoomSpeed = spinner(listOf("Pomalý", "Střední", "Rychlý"), prefs.getInt(KEY_ZOOM_SPEED, 1))
-        // snímková frekvence jen z těch, které kamera umí (zjištěno při posledním spuštění)
-        val fpsValues = (caps?.fps?.takeIf { it.isNotEmpty() } ?: listOf(30))
-        val fps = spinner(fpsValues.map { "$it fps" }, fpsValues.indexOf(prefs.getInt(KEY_FPS, 30)).let { if (it < 0) fpsValues.indexOf(30).coerceAtLeast(0) else it })
-        val stab = CheckBox(this).apply {
-            text = if (caps?.stabilization == false) "Stabilizace videa (telefon nepodporuje)" else "Stabilizace videa"
-            isChecked = prefs.getBoolean(KEY_STAB, true)
-            isEnabled = caps?.stabilization != false
-        }
-        val blur = spinner(listOf("Slabé", "Mírné", "Střední", "Silné", "Velmi silné"), prefs.getInt(KEY_BLUR, 3) - 1)
-        val folderBtn = Button(this).apply {
-            text = "Změnit složku…"
-            setOnClickListener { pickFolder.launch(treeUri()) }
-        }
-
-        val serverBtn = Button(this).apply {
-            setOnClickListener { showServerSettings() }
-            text = "Servery…"
-        }
-        box.addView(label("Složka v telefonu: " + (treeDir()?.name ?: "nevybraná")))
-        box.addView(folderBtn)
-        box.addView(label("Server: " + (ServerSettings.active(this)?.let { it.title + " (" + it.proto.name + ")" } ?: "nenastavený")))
-        box.addView(serverBtn)
-        box.addView(label("Podsložka"))
-        box.addView(sub)
-        box.addView(byDate)
-        box.addView(label("Začátek názvu fotek"))
-        box.addView(prefix)
-        box.addView(label("Začátek názvu videí"))
-        box.addView(prefixVideo)
-        box.addView(label("Rozlišení fotek"))
+        val fast = sCheck("Rychlé focení (vypnuto = vyšší kvalita, pomalejší)", prefs.getBoolean(KEY_FAST, true))
+        val blur = sSpinner(listOf("Slabé", "Mírné", "Střední", "Silné", "Velmi silné"), prefs.getInt(KEY_BLUR, 3) - 1)
+        box.addView(sLabel("Rozlišení"))
         box.addView(photoRes)
-        box.addView(label("Kvalita JPEG"))
+        box.addView(sLabel("Kvalita JPEG"))
         box.addView(jpeg)
         box.addView(fast)
-        box.addView(label("Kvalita videa (když ji telefon neumí, použije nejbližší nižší)"))
+        if (bokehAvailable) {
+            box.addView(sLabel("Portrét"))
+            box.addView(sNote("Rozmazání pozadí dělá fotoaparát telefonu."))
+        } else {
+            box.addView(sLabel("Síla rozmazání pozadí (Portrét)"))
+            box.addView(blur)
+        }
+        val save: () -> Unit = {
+            prefs.edit()
+                .putInt(KEY_PHOTO_RES, photoRes.selectedItemPosition)
+                .putInt(KEY_JPEG, jpegValues[jpeg.selectedItemPosition])
+                .putBoolean(KEY_FAST, fast.isChecked)
+                .putInt(KEY_BLUR, blur.selectedItemPosition + 1)
+                .apply()
+        }
+        save
+    }
+
+    private fun showVideoSettings(onClosed: () -> Unit) = categoryDialog("Video", onClosed) { box ->
+        val videoQ = sSpinner(listOf("4K (UHD 2160p)", "Full HD 1080p", "HD 720p", "SD 480p"), prefs.getInt(KEY_VIDEO_Q, 1))
+        // snímková frekvence jen z těch, které kamera umí (zjištěno při posledním spuštění)
+        val fpsValues = (caps?.fps?.takeIf { it.isNotEmpty() } ?: listOf(30))
+        val fps = sSpinner(fpsValues.map { "$it fps" },
+            fpsValues.indexOf(prefs.getInt(KEY_FPS, 30)).let { if (it < 0) fpsValues.indexOf(30).coerceAtLeast(0) else it })
+        val stab = sCheck(
+            if (caps?.stabilization == false) "Stabilizace (telefon nepodporuje)" else "Stabilizace",
+            prefs.getBoolean(KEY_STAB, true)
+        ).apply { isEnabled = caps?.stabilization != false }
+        val audio = sCheck("Nahrávat zvuk", prefs.getBoolean(KEY_AUDIO, true))
+        val zoomSpeed = sSpinner(listOf("Pomalý", "Střední", "Rychlý"), prefs.getInt(KEY_ZOOM_SPEED, 1))
+        box.addView(sLabel("Kvalita"))
         box.addView(videoQ)
-        box.addView(audio)
-        box.addView(label("Snímková frekvence videa"))
+        box.addView(sNote("Když ji telefon neumí, použije se nejbližší nižší."))
+        box.addView(sLabel("Snímková frekvence"))
         box.addView(fps)
         box.addView(stab)
-        box.addView(label("Rychlost plynulého zoomu ve videu"))
+        box.addView(audio)
+        box.addView(sLabel("Rychlost plynulého zoomu"))
         box.addView(zoomSpeed)
-        box.addView(label("Podržení spouště (FOTO, PRO)"))
+        val save: () -> Unit = {
+            prefs.edit()
+                .putInt(KEY_VIDEO_Q, videoQ.selectedItemPosition)
+                .putInt(KEY_FPS, fpsValues[fps.selectedItemPosition.coerceIn(0, fpsValues.size - 1)])
+                .putBoolean(KEY_STAB, stab.isChecked)
+                .putBoolean(KEY_AUDIO, audio.isChecked)
+                .putInt(KEY_ZOOM_SPEED, zoomSpeed.selectedItemPosition)
+                .apply()
+            if (mode == Mode.VIDEO && audio.isChecked &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+            ) askAudio.launch(Manifest.permission.RECORD_AUDIO)
+        }
+        save
+    }
+
+    private fun showControlSettings(onClosed: () -> Unit) = categoryDialog("Ovládání", onClosed) { box ->
+        val hold = sSpinner(listOf("Rychlé video", "Sériové snímky"), prefs.getInt(KEY_HOLD, HOLD_VIDEO))
+        val vib = sCheck("Zavibrovat po uložení", prefs.getBoolean(KEY_VIBRATE, true))
+        box.addView(sLabel("Podržení spouště (FOTO, PRO)"))
         box.addView(hold)
-        box.addView(label(if (bokehAvailable) "Portrét: rozmazání dělá fotoaparát telefonu" else "Síla rozmazání pozadí (Portrét)"))
-        if (!bokehAvailable) box.addView(blur)
+        box.addView(vib)
+        box.addView(sNote("Tlačítka hlasitosti fungují jako spoušť. Samospoušť se zapíná ikonou ⏱ nahoře."))
+        val save: () -> Unit = {
+            prefs.edit()
+                .putInt(KEY_HOLD, hold.selectedItemPosition)
+                .putBoolean(KEY_VIBRATE, vib.isChecked)
+                .apply()
+        }
+        save
+    }
+
+    private fun showDisplaySettings(onClosed: () -> Unit) = categoryDialog("Zobrazení", onClosed) { box ->
+        val gridCb = sCheck("Mřížka (třetiny)", prefs.getBoolean(KEY_GRID, false))
+        val levelCb = sCheck("Vodováha", prefs.getBoolean(KEY_LEVEL, false))
         box.addView(gridCb)
         box.addView(levelCb)
-        box.addView(vib)
+        val save: () -> Unit = {
+            prefs.edit()
+                .putBoolean(KEY_GRID, gridCb.isChecked)
+                .putBoolean(KEY_LEVEL, levelCb.isChecked)
+                .apply()
+            updateTopBar()
+            if (levelCb.isChecked) level.start() else level.stop()
+        }
+        save
+    }
 
-        AlertDialog.Builder(this)
-            .setTitle("Nastavení")
-            .setView(ScrollView(this).apply { addView(box) })
-            .setPositiveButton("Uložit") { _, _ ->
-                prefs.edit()
-                    .putString(KEY_PREFIX, prefix.text.toString().trim())
-                    .putString(KEY_PREFIX_VIDEO, prefixVideo.text.toString().trim())
-                    .putString(KEY_SUB, sub.text.toString().trim())
-                    .putBoolean(KEY_BY_DATE, byDate.isChecked)
-                    .putInt(KEY_PHOTO_RES, photoRes.selectedItemPosition)
-                    .putInt(KEY_JPEG, jpegValues[jpeg.selectedItemPosition])
-                    .putBoolean(KEY_FAST, fast.isChecked)
-                    .putInt(KEY_VIDEO_Q, videoQ.selectedItemPosition)
-                    .putBoolean(KEY_AUDIO, audio.isChecked)
-                    .putBoolean(KEY_VIBRATE, vib.isChecked)
-                    .putBoolean(KEY_GRID, gridCb.isChecked)
-                    .putBoolean(KEY_LEVEL, levelCb.isChecked)
-                    .putInt(KEY_HOLD, hold.selectedItemPosition)
-                    .putInt(KEY_ZOOM_SPEED, zoomSpeed.selectedItemPosition)
-                    .putInt(KEY_FPS, fpsValues[fps.selectedItemPosition.coerceIn(0, fpsValues.size - 1)])
-                    .putBoolean(KEY_STAB, stab.isChecked)
-                    .putInt(KEY_BLUR, blur.selectedItemPosition + 1)
-                    .apply()
-                subDirCache.clear()
-                updateFolderLabel()
-                updateTopBar()
-                if (levelCb.isChecked) level.start() else level.stop()
-                if (mode == Mode.VIDEO && audio.isChecked &&
-                    ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
-                ) askAudio.launch(Manifest.permission.RECORD_AUDIO)
-                startCamera()
-            }
-            .setNegativeButton("Zrušit", null)
-            .show()
-            .pauseCamera()
+    private fun showAbout() = categoryDialog("O aplikaci", {}) { box ->
+        box.addView(sLabel("Foto do složky ${versionName()}"))
+        box.addView(sNote("Nové verze: github.com/best-family-app/Foto_to_folder → Releases"))
+        val noop: () -> Unit = {}
+        noop
     }
 
     /** Seznam serverových profilů: výběr aktivního, úprava, přidání. */
