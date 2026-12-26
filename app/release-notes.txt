@@ -1,1 +1,1 @@
-Galerie: přehlednější lišta výběru (Přesun · Smazat · Odeslat/Neodesílat · Hned), žlutá fajfka = Neodesílat. Nahoře jen název podsložky a tlačítko „Fotky“.
+Štítek NEODESÍLAT zpět na miniaturách a nově i přes fotku v prohlížení. Přepínač ☐/☑ Neodesílat, tlačítko „Odeslat hned“.
