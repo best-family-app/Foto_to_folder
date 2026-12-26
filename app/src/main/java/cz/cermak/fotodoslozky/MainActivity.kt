@@ -52,6 +52,7 @@ import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
@@ -106,6 +107,10 @@ class MainActivity : ComponentActivity() {
     private lateinit var recText: TextView
     private lateinit var lockLabel: TextView
     private lateinit var updatePill: TextView
+    private lateinit var palmLabel: TextView
+    private val palm by lazy { PalmGesture(this) }
+    /** Do kdy se gesto dlaně ignoruje (odpočet + chvíle po vyfocení). */
+    private var palmBlockedUntil = 0L
     private lateinit var torchBtn: Button
     private lateinit var settingsBtn: Button
     private lateinit var flashBtn: TextView
@@ -216,6 +221,7 @@ class MainActivity : ComponentActivity() {
         recText = findViewById(R.id.rec)
         lockLabel = findViewById(R.id.lock_label)
         updatePill = findViewById(R.id.update_pill)
+        palmLabel = findViewById(R.id.palm_label)
         updatePill.setOnClickListener { onUpdatePill() }
         torchBtn = findViewById(R.id.torch)
         settingsBtn = findViewById(R.id.settings)
@@ -397,6 +403,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         orientation.disable()
+        palm.close()
         recording?.stop()
         ioExecutor.shutdown()
         thumbExecutor.shutdown()
@@ -530,7 +537,28 @@ class MainActivity : ComponentActivity() {
                     else -> null
                 }
                 val selector = if (extMode != null && ext != null) ext.getExtensionEnabledCameraSelector(base, extMode) else base
-                camera = provider.bindToLifecycle(this, selector, pv, ic)
+                // focení dlaní: analýza náhledu (ne s rozšířeními Samsungu – ta ji často nepodporují)
+                var cam: Camera? = null
+                palmLabel.visibility = View.GONE
+                if (prefs.getBoolean(KEY_PALM, false) && extMode == null && palm.available()) {
+                    val analysis = ImageAnalysis.Builder()
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                        .setResolutionSelector(
+                            ResolutionSelector.Builder()
+                                .setResolutionStrategy(
+                                    ResolutionStrategy(Size(640, 480), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)
+                                )
+                                .build()
+                        )
+                        .build()
+                    analysis.setAnalyzer(palm.executor) { img -> palm.analyze(img) { runOnUiThread { onPalm() } } }
+                    cam = runCatching { provider.bindToLifecycle(this, selector, pv, ic, analysis) }
+                        .onFailure { provider.unbindAll() }
+                        .getOrNull()
+                    if (cam != null) palmLabel.visibility = View.VISIBLE
+                }
+                camera = cam ?: provider.bindToLifecycle(this, selector, pv, ic)
                 imageCapture = ic
                 bokehActive = extMode == ExtensionMode.BOKEH
             }
@@ -844,6 +872,19 @@ class MainActivity : ComponentActivity() {
             }
             else -> takePhoto()
         }
+    }
+
+    /** Rozpoznaná otevřená dlaň → odpočet (nastavená samospoušť, jinak 2 s). */
+    private fun onPalm() {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now < palmBlockedUntil) return
+        if (countdown != null || recording != null || openDialogs > 0 || bursting) return
+        if (mode == Mode.VIDEO || quickVideo || imageCapture == null) return
+        val t = prefs.getInt(KEY_TIMER, 0).let { if (it > 0) it else 2 }
+        // během odpočtu a 2 s po vyfocení další dlaň nic nespustí
+        palmBlockedUntil = now + t * 1000L + 2000L
+        lastText.text = "✋ Dlaň – fotím za $t s"
+        startCountdown(t)
     }
 
     private fun startCountdown(seconds: Int) {
@@ -2476,14 +2517,19 @@ class MainActivity : ComponentActivity() {
     private fun showControlSettings(onClosed: () -> Unit) = categoryDialog("Ovládání", onClosed) { box ->
         val hold = sSpinner(listOf("Rychlé video", "Sériové snímky"), prefs.getInt(KEY_HOLD, HOLD_VIDEO))
         val vib = sCheck("Zavibrovat po uložení", prefs.getBoolean(KEY_VIBRATE, true))
+        val palmCb = sCheck("Focení dlaní ✋", prefs.getBoolean(KEY_PALM, false))
         box.addView(sLabel("Podržení spouště (FOTO, PRO)"))
         box.addView(hold)
         box.addView(vib)
+        box.addView(palmCb)
+        box.addView(sNote("Ukaž do kamery otevřenou dlaň → vyfotí se za 2 s (nebo za čas samospouště ⏱). " +
+            "Funguje ve FOTO, PRO a softwarovém PORTRÉTU, ne ve VIDEU, v NOCI a s HDR. Mírně víc zatěžuje baterii."))
         box.addView(sNote("Tlačítka hlasitosti fungují jako spoušť. Samospoušť se zapíná ikonou ⏱ nahoře."))
         val save: () -> Unit = {
             prefs.edit()
                 .putInt(KEY_HOLD, hold.selectedItemPosition)
                 .putBoolean(KEY_VIBRATE, vib.isChecked)
+                .putBoolean(KEY_PALM, palmCb.isChecked)
                 .apply()
         }
         save
@@ -3046,6 +3092,7 @@ class MainActivity : ComponentActivity() {
         const val KEY_NOTIF_ASKED = "notifAsked"
         const val KEY_MODE = "mode"
         const val KEY_TIMER = "timer"
+        const val KEY_PALM = "palmGesture"
         const val KEY_HDR = "hdr"
         const val KEY_LEVEL = "level"
         const val KEY_HOLD = "hold"
