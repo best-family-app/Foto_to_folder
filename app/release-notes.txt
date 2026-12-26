@@ -1,1 +1,1 @@
-Okno „Kam ukládat“ pozastaví kameru stejně jako nastavení a galerie.
+Stažená aktualizace: štítek „⬆ Nainstalovat“ nahoře na hlavní obrazovce (i při focení), během stahování průběh v %.
