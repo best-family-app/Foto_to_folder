@@ -1,1 +1,1 @@
-Nový vzhled: ikony místo emoji, zaoblená okna a tlačítka, miniatura poslední fotky vlevo od spouště (galerie), otočení kamery vpravo, nastavení jako karty s přepínači. Opravené a srozumitelnější texty.
+Galerie: po přesunu fotek zůstaneš ve složce, ze které jsi je přesouval.
