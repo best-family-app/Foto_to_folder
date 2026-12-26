@@ -1,1 +1,1 @@
-Okno „Kam ukládat“ už nenabízí smazané podsložky.
+Přesun fotek do jiné podsložky přímo v galerii (📁). Ručně přesunuté fotky si zachovají stav odesláno / neodesílat.
