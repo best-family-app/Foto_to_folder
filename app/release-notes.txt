@@ -1,5 +1,2 @@
-Rychlý výběr podsložky (zakázky): ťukni na 📁 nahoře – naposledy použité, existující nebo nová. Stejná struktura vznikne i na serveru.
-Galerie: filtr podle podsložek, „Odeslat složku“ pošle celou zakázku najednou.
-Volitelně podsložka na začátku názvu souboru (Nastavení → Ukládání).
-„Neodesílat“ místo „Nechat“: fotka zůstane v galerii se žlutým štítkem, Odeslat vše ji přeskočí, označení jde zrušit.
-Oprava: v prohlížení fotek už systémová lišta nepřekrývá tlačítka.
+Prohlížení fotek bez problikávání – sousední fotky se načítají předem.
+Po aktualizaci se stažený instalační soubor sám smaže; seznam odeslaných se čistí od smazaných souborů.
