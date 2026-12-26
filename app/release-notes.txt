@@ -1,1 +1,1 @@
-Galerie: název složky vždy v záhlaví. Na server bez složek podle data (lze zapnout v profilu serveru) a s časem pořízení fotky.
+Galerie: záložky K odeslání / Odeslané, Odeslat znovu, Zkontrolovat server (chybějící fotky se vrátí k odeslání). Co už na serveru stejné je, se znovu nenahrává.
