@@ -280,12 +280,7 @@ class MainActivity : ComponentActivity() {
             updateTopBar()
             startCamera()
         }
-        flipBtn.setOnClickListener {
-            if (recording != null) return@setOnClickListener
-            prefs.edit().putBoolean(KEY_FRONT, !prefs.getBoolean(KEY_FRONT, false)).apply()
-            torchOn = false
-            startCamera()
-        }
+        flipBtn.setOnClickListener { flipCamera() }
         uploadBtn.setOnClickListener { showSyncList() }
         SyncStore.pending.observe(this) { updateUploadBtn() }
         SyncStore.running.observe(this) { updateUploadBtn() }
@@ -343,6 +338,18 @@ class MainActivity : ComponentActivity() {
             }
             override fun onLongPress(e: MotionEvent) {
                 focusAt(e.x, e.y, lock = true)
+            }
+
+            /** Švihnutí doleva / doprava = přepnutí přední ↔ zadní kamery. */
+            override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
+                val start = e1 ?: return false
+                val dx = e2.x - start.x
+                val dy = e2.y - start.y
+                if (abs(dx) > dp(100) && abs(dx) > abs(dy) * 1.5f && abs(vx) > 800) {
+                    flipCamera()
+                    return true
+                }
+                return false
             }
         })
         preview.setOnTouchListener { _, ev ->
@@ -718,6 +725,18 @@ class MainActivity : ComponentActivity() {
         grid.visibility = if (gridOn) View.VISIBLE else View.GONE
         grid.ratio = if (is169()) 16f / 9f else 4f / 3f
         flipBtn.text = if (prefs.getBoolean(KEY_FRONT, false)) "Přední" else "Zadní"
+    }
+
+    /** Přední ↔ zadní kamera (tlačítko nahoře nebo švihnutí do strany). */
+    private fun flipCamera() {
+        if (recording != null || countdown != null || openDialogs > 0) return
+        val front = !prefs.getBoolean(KEY_FRONT, false)
+        prefs.edit().putBoolean(KEY_FRONT, front).apply()
+        torchOn = false
+        zoomAnimator?.cancel()
+        lastText.text = if (front) "Přední kamera" else "Zadní kamera"
+        updateTopBar()
+        startCamera()
     }
 
     private fun updateTorchUi() {
@@ -2270,11 +2289,183 @@ class MainActivity : ComponentActivity() {
         save
     }
 
-    private fun showAbout() = categoryDialog("O aplikaci", {}) { box ->
+    // ---------- aktualizace z GitHubu ----------
+
+    private data class UpdateInfo(val code: Long, val name: String, val notes: String)
+
+    private fun currentVersionCode(): Long = runCatching {
+        val pi = packageManager.getPackageInfo(packageName, 0)
+        if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()
+    }.getOrDefault(0L)
+
+    private fun httpGet(url: String): java.net.HttpURLConnection {
+        val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+        c.connectTimeout = 15_000
+        c.readTimeout = 30_000
+        c.instanceFollowRedirects = true
+        c.useCaches = false
+        if (c.responseCode != 200) {
+            val code = c.responseCode
+            c.disconnect()
+            throw java.io.IOException("server odpověděl $code")
+        }
+        return c
+    }
+
+    private fun fetchUpdateInfo(): UpdateInfo {
+        val c = httpGet(UPDATE_INFO_URL)
+        try {
+            val o = org.json.JSONObject(c.inputStream.bufferedReader().readText())
+            return UpdateInfo(o.getLong("versionCode"), o.optString("versionName"), o.optString("notes"))
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    private fun openAutoBlockerSettings() {
+        // Samsung nemá veřejnou zkratku přímo na Automatické blokování – otevře se Zabezpečení a soukromí
+        val ok = runCatching { startActivity(Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS)) }.isSuccess
+        if (!ok) runCatching { startActivity(Intent(android.provider.Settings.ACTION_SETTINGS)) }
+    }
+
+    /** O aplikaci: verze a aktualizace z GitHubu (stažení APK a systémová instalace). */
+    private fun showAbout() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+        }
+        val status = sNote("")
+        val notes = sNote("").apply { visibility = View.GONE }
+        val bar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            visibility = View.GONE
+        }
+        val checkBtn = Button(this).apply { text = "Zkontrolovat aktualizace" }
+        val updateBtn = Button(this).apply { visibility = View.GONE }
+        val blockBtn = Button(this).apply {
+            text = "Otevřít Zabezpečení (Automatické blokování)"
+            setOnClickListener { openAutoBlockerSettings() }
+        }
         box.addView(sLabel("Foto do složky ${versionName()}"))
-        box.addView(sNote("Nové verze: github.com/best-family-app/Foto_to_folder → Releases"))
-        val noop: () -> Unit = {}
-        noop
+        box.addView(checkBtn)
+        box.addView(status)
+        box.addView(notes)
+        box.addView(bar)
+        box.addView(updateBtn)
+        box.addView(sNote("Před instalací aktualizace dočasně vypni Samsung Automatické blokování (Nastavení → Zabezpečení a soukromí → Automatické blokování) a po instalaci ho zase zapni."))
+        box.addView(blockBtn)
+
+        var info: UpdateInfo? = null
+        checkBtn.setOnClickListener {
+            checkBtn.isEnabled = false
+            status.text = "Zjišťuji…"
+            Thread {
+                val res = runCatching { fetchUpdateInfo() }
+                runOnUiThread {
+                    checkBtn.isEnabled = true
+                    res.onSuccess { u ->
+                        info = u
+                        if (u.code > currentVersionCode()) {
+                            status.text = "K dispozici je verze ${u.name}."
+                            notes.text = u.notes
+                            notes.visibility = if (u.notes.isNotEmpty()) View.VISIBLE else View.GONE
+                            updateBtn.text = "Aktualizovat na ${u.name}"
+                            updateBtn.visibility = View.VISIBLE
+                        } else {
+                            status.text = "Máš nejnovější verzi (${versionName()})."
+                            notes.visibility = View.GONE
+                            updateBtn.visibility = View.GONE
+                        }
+                    }.onFailure { e ->
+                        status.text = "✘ Nepodařilo se zjistit: ${e.message ?: e.javaClass.simpleName}"
+                    }
+                }
+            }.start()
+        }
+        updateBtn.setOnClickListener {
+            val u = info ?: return@setOnClickListener
+            if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+                AlertDialog.Builder(this)
+                    .setMessage("Pro instalaci aktualizace povol aplikaci Foto do složky „Instalovat neznámé aplikace“. Pak se vrať a ťukni znovu na Aktualizovat.")
+                    .setPositiveButton("Otevřít nastavení") { _, _ ->
+                        runCatching {
+                            startActivity(
+                                Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
+                            )
+                        }
+                    }
+                    .setNegativeButton("Zrušit", null)
+                    .show()
+                return@setOnClickListener
+            }
+            updateBtn.isEnabled = false
+            checkBtn.isEnabled = false
+            bar.progress = 0
+            bar.visibility = View.VISIBLE
+            status.text = "Stahuji verzi ${u.name}…"
+            Thread {
+                try {
+                    val dir = java.io.File(cacheDir, "update").apply { mkdirs() }
+                    val f = java.io.File(dir, "FotoDoSlozky.apk")
+                    val c = httpGet(UPDATE_APK_URL)
+                    try {
+                        val total = c.contentLengthLong
+                        var read = 0L
+                        var lastPct = -1
+                        c.inputStream.use { inp ->
+                            f.outputStream().use { out ->
+                                val buf = ByteArray(64 * 1024)
+                                while (true) {
+                                    val n = inp.read(buf)
+                                    if (n < 0) break
+                                    out.write(buf, 0, n)
+                                    read += n
+                                    val pct = if (total > 0) (read * 100 / total).toInt() else 0
+                                    if (pct != lastPct) {
+                                        lastPct = pct
+                                        runOnUiThread {
+                                            bar.progress = pct
+                                            status.text = "Stahuji verzi ${u.name}… $pct %"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } finally {
+                        c.disconnect()
+                    }
+                    runOnUiThread {
+                        status.text = "Staženo. Potvrď instalaci v okně Androidu."
+                        updateBtn.isEnabled = true
+                        checkBtn.isEnabled = true
+                        val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.files", f)
+                        try {
+                            startActivity(
+                                Intent(Intent.ACTION_VIEW)
+                                    .setDataAndType(uri, "application/vnd.android.package-archive")
+                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        } catch (e: Exception) {
+                            status.text = "✘ Instalaci nejde spustit: ${e.message}"
+                        }
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        bar.visibility = View.GONE
+                        updateBtn.isEnabled = true
+                        checkBtn.isEnabled = true
+                        status.text = "✘ Stažení selhalo: ${e.message ?: e.javaClass.simpleName}"
+                    }
+                }
+            }.start()
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("O aplikaci")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Zavřít", null)
+            .show()
+            .pauseCamera()
     }
 
     /** Seznam serverových profilů: výběr aktivního, úprava, přidání. */
@@ -2511,5 +2702,7 @@ class MainActivity : ComponentActivity() {
         const val HOLD_VIDEO = 0
         const val HOLD_BURST = 1
         const val FOCUS_STEPS = 40
+        const val UPDATE_INFO_URL = "https://github.com/best-family-app/Foto_to_folder/releases/download/latest/version.json"
+        const val UPDATE_APK_URL = "https://github.com/best-family-app/Foto_to_folder/releases/download/latest/FotoDoSlozky.apk"
     }
 }
