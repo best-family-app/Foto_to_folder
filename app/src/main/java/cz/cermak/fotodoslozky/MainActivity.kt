@@ -1,12 +1,17 @@
 package cz.cermak.fotodoslozky
 
 import android.Manifest
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.RectF
+import android.hardware.camera2.CaptureRequest
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -17,6 +22,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.text.InputType
+import android.util.Range
 import android.util.Size
 import android.view.GestureDetector
 import android.view.Gravity
@@ -39,16 +45,22 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.camera2.interop.Camera2CameraControl
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
+import androidx.camera.extensions.ExtensionMode
+import androidx.camera.extensions.ExtensionsManager
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.FileDescriptorOutputOptions
@@ -75,40 +87,75 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+@androidx.annotation.OptIn(markerClass = [ExperimentalCamera2Interop::class])
 class MainActivity : ComponentActivity() {
+
+    enum class Mode(val label: String) { PRO("PRO"), NIGHT("NOC"), PHOTO("FOTO"), PORTRAIT("PORTRÉT"), VIDEO("VIDEO") }
 
     private lateinit var prefs: SharedPreferences
     private lateinit var preview: PreviewView
     private lateinit var grid: GridOverlay
+    private lateinit var level: LevelView
     private lateinit var focusRing: View
     private lateinit var flash: View
+    private lateinit var countdownText: TextView
     private lateinit var folderText: TextView
     private lateinit var countText: TextView
     private lateinit var uploadBtn: TextView
     private lateinit var lastText: TextView
     private lateinit var recText: TextView
+    private lateinit var lockLabel: TextView
     private lateinit var torchBtn: Button
     private lateinit var settingsBtn: Button
     private lateinit var flashBtn: TextView
+    private lateinit var timerBtn: TextView
     private lateinit var ratioBtn: TextView
-    private lateinit var gridBtn: TextView
+    private lateinit var hdrBtn: TextView
     private lateinit var flipBtn: TextView
     private lateinit var shutter: View
-    private lateinit var modePhoto: TextView
-    private lateinit var modeVideo: TextView
+    private lateinit var modeRow: LinearLayout
     private lateinit var zoomRow: LinearLayout
+    private lateinit var zoomSliderRow: View
+    private lateinit var zoomSlider: SeekBar
+    private lateinit var zoomSliderText: TextView
     private lateinit var exposureRow: View
     private lateinit var exposureBar: SeekBar
     private lateinit var exposureText: TextView
+    private lateinit var proPanel: View
+    private lateinit var proChips: LinearLayout
+    private lateinit var proBarRow: View
+    private lateinit var proBar: SeekBar
+    private lateinit var proValue: TextView
 
+    private var cameraProvider: ProcessCameraProvider? = null
+    /** Počet otevřených dialogů (nastavení, seznam k odeslání) – kamera mezitím neběží. */
+    private var openDialogs = 0
     private var imageCapture: ImageCapture? = null
     private var videoCapture: VideoCapture<Recorder>? = null
     private var recording: Recording? = null
     private var camera: Camera? = null
+    private var caps: CameraCaps? = null
+    private var extensions: ExtensionsManager? = null
+    private var extensionsTried = false
+    private var bokehAvailable = false
+    private var nightAvailable = false
+    private var hdrAvailable = false
+    /** Portrét právě běží přes rozšíření telefonu (jinak softwarové rozmazání). */
+    private var bokehActive = false
+    private var mode = Mode.PHOTO
+    private val pro = ProState()
+    private var proSel = -1
     private var torchOn = false
-    private var videoMode = false
     private var rotation = Surface.ROTATION_0
     private var zoomStops: List<Float> = emptyList()
+    private var zoomAnimator: ValueAnimator? = null
+    private var aeAfLocked = false
+    private var countdown: Runnable? = null
+    private var shutterHeld = false
+    private var longFired = false
+    private var quickVideo = false
+    private var bursting = false
+    private var burstCount = 0
     private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val thumbExecutor: ExecutorService = Executors.newFixedThreadPool(2)
     private val pending = AtomicInteger(0)
@@ -118,13 +165,16 @@ class MainActivity : ComponentActivity() {
     private val ui = Handler(Looper.getMainLooper())
     private val hideExposure = Runnable {
         exposureRow.visibility = View.GONE
-        focusRing.visibility = View.INVISIBLE
+        if (!aeAfLocked) focusRing.visibility = View.INVISIBLE
     }
 
     private val askCamera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) startCamera()
         else lastText.text = "Bez povolení kamery nejde fotit. Povol ho v Nastavení telefonu → Aplikace → Foto do složky."
     }
+
+    // oznámení s průběhem odesílání (Android 13+); bez něj odesílání běží dál, jen bez oznámení
+    private val askNotif = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     private val askAudio = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (!ok) lastText.text = "Bez povolení mikrofonu se videa nahrají bez zvuku."
@@ -154,29 +204,41 @@ class MainActivity : ComponentActivity() {
 
         preview = findViewById(R.id.preview)
         grid = findViewById(R.id.grid)
+        level = findViewById(R.id.level)
         focusRing = findViewById(R.id.focus_ring)
         flash = findViewById(R.id.flash)
+        countdownText = findViewById(R.id.countdown)
         folderText = findViewById(R.id.folder)
         countText = findViewById(R.id.count)
         uploadBtn = findViewById(R.id.upload)
         lastText = findViewById(R.id.last)
         recText = findViewById(R.id.rec)
+        lockLabel = findViewById(R.id.lock_label)
         torchBtn = findViewById(R.id.torch)
         settingsBtn = findViewById(R.id.settings)
         flashBtn = findViewById(R.id.flash_mode)
+        timerBtn = findViewById(R.id.timer)
         ratioBtn = findViewById(R.id.ratio)
-        gridBtn = findViewById(R.id.grid_toggle)
+        hdrBtn = findViewById(R.id.hdr)
         flipBtn = findViewById(R.id.flip)
         shutter = findViewById(R.id.shutter)
-        modePhoto = findViewById(R.id.mode_photo)
-        modeVideo = findViewById(R.id.mode_video)
+        modeRow = findViewById(R.id.mode_row)
         zoomRow = findViewById(R.id.zoom_row)
+        zoomSliderRow = findViewById(R.id.zoom_slider_row)
+        zoomSlider = findViewById(R.id.zoom_slider)
+        zoomSliderText = findViewById(R.id.zoom_slider_text)
         exposureRow = findViewById(R.id.exposure_row)
         exposureBar = findViewById(R.id.exposure_bar)
         exposureText = findViewById(R.id.exposure_text)
+        proPanel = findViewById(R.id.pro_panel)
+        proChips = findViewById(R.id.pro_chips)
+        proBarRow = findViewById(R.id.pro_bar_row)
+        proBar = findViewById(R.id.pro_bar)
+        proValue = findViewById(R.id.pro_value)
 
         preview.scaleType = PreviewView.ScaleType.FIT_CENTER
-        videoMode = prefs.getBoolean(KEY_VIDEO_MODE, false)
+        mode = Mode.entries.firstOrNull { it.name == prefs.getString(KEY_MODE, null) }
+            ?: if (prefs.getBoolean(KEY_VIDEO_MODE, false)) Mode.VIDEO else Mode.PHOTO
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -185,7 +247,7 @@ class MainActivity : ComponentActivity() {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
 
-        shutter.setOnClickListener { if (videoMode) toggleRecording() else takePhoto() }
+        setupShutter()
         settingsBtn.setOnClickListener { showSettings() }
         torchBtn.setOnClickListener {
             torchOn = !torchOn
@@ -202,15 +264,21 @@ class MainActivity : ComponentActivity() {
             imageCapture?.flashMode = next
             updateTopBar()
         }
+        timerBtn.setOnClickListener {
+            val next = when (prefs.getInt(KEY_TIMER, 0)) { 0 -> 2; 2 -> 5; 5 -> 10; else -> 0 }
+            prefs.edit().putInt(KEY_TIMER, next).apply()
+            updateTopBar()
+        }
         ratioBtn.setOnClickListener {
             if (recording != null) return@setOnClickListener
             prefs.edit().putBoolean(KEY_RATIO_169, !is169()).apply()
             updateTopBar()
             startCamera()
         }
-        gridBtn.setOnClickListener {
-            prefs.edit().putBoolean(KEY_GRID, !prefs.getBoolean(KEY_GRID, false)).apply()
+        hdrBtn.setOnClickListener {
+            prefs.edit().putBoolean(KEY_HDR, !prefs.getBoolean(KEY_HDR, false)).apply()
             updateTopBar()
+            startCamera()
         }
         flipBtn.setOnClickListener {
             if (recording != null) return@setOnClickListener
@@ -221,10 +289,9 @@ class MainActivity : ComponentActivity() {
         uploadBtn.setOnClickListener { showSyncList() }
         SyncStore.pending.observe(this) { updateUploadBtn() }
         SyncStore.running.observe(this) { updateUploadBtn() }
+        SyncStore.progress.observe(this) { updateUploadBtn() }
         SyncStore.status.observe(this) { msg -> if (msg != null) lastText.text = msg }
         SyncStore.cancelLegacy(this)
-        modePhoto.setOnClickListener { setMode(false) }
-        modeVideo.setOnClickListener { setMode(true) }
 
         exposureBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar, progress: Int, fromUser: Boolean) {
@@ -240,9 +307,29 @@ class MainActivity : ComponentActivity() {
             override fun onStopTrackingTouch(sb: SeekBar) { ui.postDelayed(hideExposure, 4000) }
         })
 
+        zoomSlider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar, progress: Int, fromUser: Boolean) {
+                if (!fromUser) return
+                zoomAnimator?.cancel()
+                camera?.cameraControl?.setZoomRatio(sliderToZoom(progress))
+                ui.removeCallbacks(hideZoomSlider)
+            }
+            override fun onStartTrackingTouch(sb: SeekBar) { ui.removeCallbacks(hideZoomSlider) }
+            override fun onStopTrackingTouch(sb: SeekBar) { ui.postDelayed(hideZoomSlider, 3000) }
+        })
+
+        proBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar, progress: Int, fromUser: Boolean) {
+                if (fromUser) onProBar(progress)
+            }
+            override fun onStartTrackingTouch(sb: SeekBar) {}
+            override fun onStopTrackingTouch(sb: SeekBar) {}
+        })
+
         val scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(d: ScaleGestureDetector): Boolean {
                 val zs = camera?.cameraInfo?.zoomState?.value ?: return true
+                zoomAnimator?.cancel()
                 val r = (zs.zoomRatio * d.scaleFactor).coerceIn(zs.minZoomRatio, zs.maxZoomRatio)
                 camera?.cameraControl?.setZoomRatio(r)
                 return true
@@ -251,8 +338,11 @@ class MainActivity : ComponentActivity() {
         val tapDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent): Boolean = true
             override fun onSingleTapUp(e: MotionEvent): Boolean {
-                focusAt(e.x, e.y)
+                focusAt(e.x, e.y, lock = false)
                 return true
+            }
+            override fun onLongPress(e: MotionEvent) {
+                focusAt(e.x, e.y, lock = true)
             }
         })
         preview.setOnTouchListener { _, ev ->
@@ -262,6 +352,7 @@ class MainActivity : ComponentActivity() {
         }
 
         orientation.enable()
+        rebuildModeRow()
         updateFolderLabel()
         updateTopBar()
         updateModeUi()
@@ -277,6 +368,14 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         updateFolderLabel()
         refreshPending()
+        if (prefs.getBoolean(KEY_LEVEL, false)) level.start() else level.stop()
+    }
+
+    override fun onPause() {
+        level.stop()
+        cancelCountdown()
+        bursting = false
+        super.onPause()
     }
 
     private fun refreshPending() {
@@ -291,12 +390,10 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    /** Tlačítka hlasitosti fungují jako spoušť (u videa start/stop). */
+    /** Tlačítka hlasitosti fungují jako spoušť (u videa start/stop), včetně samospouště. */
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
-            if (event?.repeatCount == 0) {
-                if (videoMode) toggleRecording() else takePhoto()
-            }
+            if (event?.repeatCount == 0) onShutterClick()
             return true
         }
         return super.onKeyDown(keyCode, event)
@@ -306,6 +403,8 @@ class MainActivity : ComponentActivity() {
 
     private fun is169() = prefs.getBoolean(KEY_RATIO_169, false)
     private fun flashMode() = prefs.getInt(KEY_FLASH, ImageCapture.FLASH_MODE_OFF)
+    /** Kamera je právě nastavená na video (režim VIDEO nebo rychlé video podržením spouště). */
+    private fun boundVideo() = mode == Mode.VIDEO || quickVideo
 
     private fun photoStrategy(): ResolutionStrategy {
         val wide = is169()
@@ -330,66 +429,125 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startCamera() {
+        if (openDialogs > 0) return   // spustí se po zavření dialogu
         val future = ProcessCameraProvider.getInstance(this)
         future.addListener({
             val provider = future.get()
-            val wide = is169()
-            val ratioStrategy = if (wide) AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
-            else AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
-
-            val pv = Preview.Builder()
-                .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(ratioStrategy).build())
-                .build()
-            pv.setSurfaceProvider(preview.surfaceProvider)
-
-            var front = prefs.getBoolean(KEY_FRONT, false)
-            if (front && !provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)) front = false
-            if (!front && !provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) front = true
-            val selector = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-
-            try {
-                camera?.cameraInfo?.zoomState?.removeObservers(this)
-                provider.unbindAll()
-                if (videoMode) {
-                    val q = videoQuality()
-                    val recorder = Recorder.Builder()
-                        .setQualitySelector(QualitySelector.from(q, FallbackStrategy.lowerQualityOrHigherThan(q)))
-                        .setAspectRatio(if (wide) AspectRatio.RATIO_16_9 else AspectRatio.RATIO_4_3)
-                        .build()
-                    val vc = VideoCapture.withOutput(recorder)
-                    vc.targetRotation = rotation
-                    camera = provider.bindToLifecycle(this, selector, pv, vc)
-                    videoCapture = vc
-                    imageCapture = null
-                } else {
-                    val ic = ImageCapture.Builder()
-                        .setCaptureMode(
-                            if (prefs.getBoolean(KEY_FAST, true)) ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
-                            else ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
-                        )
-                        .setJpegQuality(prefs.getInt(KEY_JPEG, 95))
-                        .setFlashMode(flashMode())
-                        .setResolutionSelector(
-                            ResolutionSelector.Builder()
-                                .setAspectRatioStrategy(ratioStrategy)
-                                .setResolutionStrategy(photoStrategy())
-                                .build()
-                        )
-                        .build()
-                    ic.targetRotation = rotation
-                    camera = provider.bindToLifecycle(this, selector, pv, ic)
-                    imageCapture = ic
-                    videoCapture = null
-                }
-                afterBind()
-            } catch (e: Exception) {
-                lastText.text = "Kameru se nepodařilo spustit: ${e.message}"
+            cameraProvider = provider
+            if (openDialogs > 0) return@addListener
+            // rozšíření Samsungu (portrét / noc / HDR) – zjistit jednou
+            if (extensions == null && !extensionsTried) {
+                extensionsTried = true
+                val ef = ExtensionsManager.getInstanceAsync(this, provider)
+                ef.addListener({
+                    extensions = runCatching { ef.get() }.getOrNull()
+                    startCamera()
+                }, ContextCompat.getMainExecutor(this))
+                return@addListener
             }
+            bind(provider)
         }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun bind(provider: ProcessCameraProvider) {
+        val wide = is169()
+        val ratioStrategy = if (wide) AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
+        else AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+
+        var front = prefs.getBoolean(KEY_FRONT, false)
+        if (front && !provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)) front = false
+        if (!front && !provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) front = true
+        val base = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+
+        val ext = extensions
+        fun avail(m: Int) = ext != null && runCatching { ext.isExtensionAvailable(base, m) }.getOrDefault(false)
+        bokehAvailable = avail(ExtensionMode.BOKEH)
+        nightAvailable = avail(ExtensionMode.NIGHT)
+        hdrAvailable = avail(ExtensionMode.HDR)
+        if (mode == Mode.NIGHT && !nightAvailable) {
+            mode = Mode.PHOTO
+            prefs.edit().putString(KEY_MODE, mode.name).apply()
+        }
+        rebuildModeRow()
+
+        val previewBuilder = Preview.Builder()
+            .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(ratioStrategy).build())
+        if (boundVideo()) applyVideoOptions(Camera2Interop.Extender(previewBuilder))
+        val pv = previewBuilder.build()
+        pv.setSurfaceProvider(preview.surfaceProvider)
+
+        try {
+            camera?.cameraInfo?.zoomState?.removeObservers(this)
+            provider.unbindAll()
+            imageCapture = null
+            videoCapture = null
+            bokehActive = false
+            if (boundVideo()) {
+                val q = videoQuality()
+                val recorder = Recorder.Builder()
+                    .setQualitySelector(QualitySelector.from(q, FallbackStrategy.lowerQualityOrHigherThan(q)))
+                    .setAspectRatio(if (wide) AspectRatio.RATIO_16_9 else AspectRatio.RATIO_4_3)
+                    .build()
+                val vb = VideoCapture.Builder(recorder)
+                applyVideoOptions(Camera2Interop.Extender(vb))
+                val vc = vb.build()
+                vc.targetRotation = rotation
+                camera = provider.bindToLifecycle(this, base, pv, vc)
+                videoCapture = vc
+            } else {
+                val ic = ImageCapture.Builder()
+                    .setCaptureMode(
+                        if (prefs.getBoolean(KEY_FAST, true)) ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+                        else ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
+                    )
+                    .setJpegQuality(prefs.getInt(KEY_JPEG, 95))
+                    .setFlashMode(flashMode())
+                    .setResolutionSelector(
+                        ResolutionSelector.Builder()
+                            .setAspectRatioStrategy(ratioStrategy)
+                            .setResolutionStrategy(photoStrategy())
+                            .build()
+                    )
+                    .build()
+                ic.targetRotation = rotation
+                val extMode = when {
+                    mode == Mode.NIGHT -> ExtensionMode.NIGHT
+                    mode == Mode.PORTRAIT && bokehAvailable -> ExtensionMode.BOKEH
+                    mode == Mode.PHOTO && hdrAvailable && prefs.getBoolean(KEY_HDR, false) -> ExtensionMode.HDR
+                    else -> null
+                }
+                val selector = if (extMode != null && ext != null) ext.getExtensionEnabledCameraSelector(base, extMode) else base
+                camera = provider.bindToLifecycle(this, selector, pv, ic)
+                imageCapture = ic
+                bokehActive = extMode == ExtensionMode.BOKEH
+            }
+            afterBind()
+        } catch (e: Exception) {
+            lastText.text = "Kameru se nepodařilo spustit: ${e.message}"
+            quickVideo = false
+        }
+    }
+
+    /** Snímková frekvence a stabilizace pro video. */
+    private fun applyVideoOptions(ext: Camera2Interop.Extender<*>) {
+        val c = caps
+        val fps = prefs.getInt(KEY_FPS, 30)
+        if (c != null && fps in c.fps) {
+            ext.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(fps, fps))
+        }
+        if (c != null && c.stabilization && prefs.getBoolean(KEY_STAB, true)) {
+            ext.setCaptureRequestOption(
+                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+            )
+        }
     }
 
     private fun afterBind() {
         val cam = camera ?: return
+        val newCaps = runCatching { CameraCaps(cam) }.getOrNull()
+        val firstCaps = caps == null && newCaps != null
+        caps = newCaps
         val hasFlash = cam.cameraInfo.hasFlashUnit()
         if (!hasFlash) torchOn = false
         torchBtn.visibility = if (hasFlash) View.VISIBLE else View.INVISIBLE
@@ -403,11 +561,54 @@ class MainActivity : ComponentActivity() {
             updateExposureText(ex.exposureCompensationIndex)
         }
         exposureRow.visibility = View.GONE
+        aeAfLocked = false
+        lockLabel.visibility = View.GONE
 
         buildZoomButtons()
         cam.cameraInfo.zoomState.observe(this) { updateZoomUi(it.zoomRatio) }
+        if (mode == Mode.PRO) {
+            caps?.let { pro.apply(cam, it) }
+            buildProChips()
+        } else {
+            runCatching { Camera2CameraControl.from(cam.cameraControl).clearCaptureRequestOptions() }
+        }
         updateTopBar()
         updateModeUi()
+
+        // první spuštění videa ještě neznalo možnosti fps/stabilizace – nastavit znovu
+        if (firstCaps && boundVideo() && recording == null &&
+            (prefs.getInt(KEY_FPS, 30) != 30 || caps?.stabilization == true)
+        ) {
+            startCamera()
+            return
+        }
+        // rychlé video podržením spouště: kamera je připravená → začít nahrávat
+        if (quickVideo && recording == null) {
+            if (shutterHeld) toggleRecording() else { quickVideo = false; startCamera() }
+        }
+    }
+
+    /** Zastaví kameru, dokud je dialog otevřený (ne během nahrávání videa). */
+    private fun AlertDialog.pauseCamera(onDismiss: (() -> Unit)? = null): AlertDialog {
+        val paused = recording == null
+        if (paused) {
+            openDialogs++
+            if (openDialogs == 1) {
+                cancelCountdown()
+                camera?.cameraInfo?.zoomState?.removeObservers(this@MainActivity)
+                cameraProvider?.unbindAll()
+                camera = null; imageCapture = null; videoCapture = null
+            }
+        }
+        setOnDismissListener {
+            onDismiss?.invoke()
+            if (paused) {
+                openDialogs = (openDialogs - 1).coerceAtLeast(0)
+                // krátká prodleva: při přechodu z jednoho dialogu do druhého se kamera zbytečně nespouští
+                ui.postDelayed({ if (openDialogs == 0) startCamera() }, 300)
+            }
+        }
+        return this
     }
 
     private val orientation by lazy {
@@ -428,7 +629,230 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // ---------- zoom, ostření, expozice ----------
+    // ---------- režimy ----------
+
+    private fun availableModes(): List<Mode> = Mode.entries.filter { it != Mode.NIGHT || nightAvailable }
+
+    private fun rebuildModeRow() {
+        val modes = availableModes()
+        if (modeRow.childCount == modes.size && modeRow.tag == modes) {
+            updateModeUi()
+            return
+        }
+        modeRow.removeAllViews()
+        modeRow.tag = modes
+        for (m in modes) {
+            modeRow.addView(TextView(this).apply {
+                text = m.label
+                tag = m
+                gravity = Gravity.CENTER
+                textSize = 15f
+                setTextColor(Color.WHITE)
+                setPadding(dp(14), 0, dp(14), 0)
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT)
+                setOnClickListener { setMode(m) }
+            })
+        }
+        updateModeUi()
+    }
+
+    private fun setMode(m: Mode) {
+        if (recording != null || countdown != null || m == mode) return
+        mode = m
+        prefs.edit().putString(KEY_MODE, m.name).apply()
+        if (m == Mode.VIDEO && prefs.getBoolean(KEY_AUDIO, true) &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+        ) askAudio.launch(Manifest.permission.RECORD_AUDIO)
+        if (m != Mode.PRO) {
+            pro.reset()
+            proSel = -1
+        }
+        lastText.text = when (m) {
+            Mode.PORTRAIT -> if (bokehAvailable) "Portrét: rozmazání pozadí fotoaparátem"
+            else "Portrét: pozadí se rozmaže po vyfocení (nejlépe u lidí)"
+            Mode.NIGHT -> "Noc: při focení drž telefon v klidu"
+            Mode.PRO -> "PRO: ruční ISO, čas, ostření a vyvážení bílé"
+            else -> ""
+        }
+        updateModeUi()
+        startCamera()
+    }
+
+    private fun updateModeUi() {
+        for (i in 0 until modeRow.childCount) {
+            val tv = modeRow.getChildAt(i) as TextView
+            val sel = tv.tag == mode
+            tv.setTextColor(if (sel) ACCENT else Color.WHITE)
+            tv.setTypeface(null, if (sel) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+        }
+        shutter.setBackgroundResource(
+            when {
+                recording != null -> R.drawable.shutter_rec
+                mode == Mode.VIDEO -> R.drawable.shutter_video
+                else -> R.drawable.shutter
+            }
+        )
+        shutter.contentDescription = if (mode == Mode.VIDEO) "Nahrávat video" else "Vyfotit"
+        proPanel.visibility = if (mode == Mode.PRO && caps != null) View.VISIBLE else View.GONE
+        updateTopBar()
+    }
+
+    private fun updateTopBar() {
+        val hasFlash = camera?.cameraInfo?.hasFlashUnit() ?: true
+        val photoLike = mode == Mode.PHOTO || mode == Mode.PRO || (mode == Mode.PORTRAIT && !bokehActive)
+        flashBtn.visibility = if (photoLike && hasFlash) View.VISIBLE else View.GONE
+        flashBtn.text = when (flashMode()) {
+            ImageCapture.FLASH_MODE_AUTO -> "⚡ auto"
+            ImageCapture.FLASH_MODE_ON -> "⚡ zap"
+            else -> "⚡ vyp"
+        }
+        val t = prefs.getInt(KEY_TIMER, 0)
+        timerBtn.text = if (t == 0) "⏱ vyp" else "⏱ $t s"
+        timerBtn.alpha = if (t == 0) 0.6f else 1f
+        ratioBtn.text = if (is169()) "16:9" else "4:3"
+        val hdrOn = prefs.getBoolean(KEY_HDR, false)
+        hdrBtn.visibility = if (mode == Mode.PHOTO && hdrAvailable) View.VISIBLE else View.GONE
+        hdrBtn.alpha = if (hdrOn) 1f else 0.6f
+        hdrBtn.setTextColor(if (hdrOn) ACCENT else Color.WHITE)
+        val gridOn = prefs.getBoolean(KEY_GRID, false)
+        grid.visibility = if (gridOn) View.VISIBLE else View.GONE
+        grid.ratio = if (is169()) 16f / 9f else 4f / 3f
+        flipBtn.text = if (prefs.getBoolean(KEY_FRONT, false)) "Přední" else "Zadní"
+    }
+
+    private fun updateTorchUi() {
+        torchBtn.alpha = if (torchOn) 1f else 0.6f
+        torchBtn.setTextColor(if (torchOn) ACCENT else Color.WHITE)
+    }
+
+    // ---------- spoušť: klepnutí, podržení, samospoušť ----------
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupShutter() {
+        shutter.setOnTouchListener { v, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    shutterHeld = true
+                    longFired = false
+                    v.isPressed = true
+                    ui.postDelayed(shutterLongPress, 450)
+                }
+                MotionEvent.ACTION_UP -> {
+                    shutterHeld = false
+                    v.isPressed = false
+                    ui.removeCallbacks(shutterLongPress)
+                    if (longFired) endHold() else onShutterClick()
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    shutterHeld = false
+                    v.isPressed = false
+                    ui.removeCallbacks(shutterLongPress)
+                    if (longFired) endHold()
+                }
+            }
+            true
+        }
+    }
+
+    private val shutterLongPress = Runnable {
+        // podržení jen při běžném focení (FOTO, PRO) bez samospouště
+        if ((mode == Mode.PHOTO || mode == Mode.PRO) && recording == null && countdown == null) {
+            longFired = true
+            startHold()
+        }
+    }
+
+    private fun startHold() {
+        if (prefs.getInt(KEY_HOLD, HOLD_VIDEO) == HOLD_BURST) {
+            bursting = true
+            burstCount = 0
+            burstTick.run()
+        } else {
+            // rychlé video: přepnout kameru na video a po připojení hned nahrávat
+            quickVideo = true
+            lastText.text = "Rychlé video – drž spoušť…"
+            startCamera()
+        }
+    }
+
+    private fun endHold() {
+        if (bursting) {
+            bursting = false
+            lastText.text = "Série: $burstCount snímků"
+            return
+        }
+        if (quickVideo) {
+            if (recording != null) recording?.stop()
+            else { quickVideo = false; startCamera() }   // puštěno dřív, než se kamera přepnula
+        }
+    }
+
+    private val burstTick: Runnable = object : Runnable {
+        override fun run() {
+            if (!bursting) return
+            if (pending.get() < 3) {
+                takePhoto()
+                burstCount++
+            }
+            ui.postDelayed(this, 200)
+        }
+    }
+
+    private fun onShutterClick() {
+        if (countdown != null) {
+            cancelCountdown()
+            lastText.text = "Samospoušť zrušena"
+            return
+        }
+        val t = prefs.getInt(KEY_TIMER, 0)
+        // samospoušť se nepoužije pro zastavení nahrávání
+        if (t > 0 && recording == null) startCountdown(t) else shoot()
+    }
+
+    private fun shoot() {
+        when (mode) {
+            Mode.VIDEO -> toggleRecording()
+            Mode.PORTRAIT -> if (bokehActive) takePhoto() else takePortraitSoftware()
+            Mode.NIGHT -> {
+                lastText.text = "Noční snímek – drž telefon v klidu…"
+                takePhoto()
+            }
+            else -> takePhoto()
+        }
+    }
+
+    private fun startCountdown(seconds: Int) {
+        var left = seconds
+        countdownText.visibility = View.VISIBLE
+        val tick = object : Runnable {
+            override fun run() {
+                if (left <= 0) {
+                    countdownText.visibility = View.GONE
+                    countdown = null
+                    shoot()
+                    return
+                }
+                countdownText.text = left.toString()
+                left--
+                ui.postDelayed(this, 1000)
+            }
+        }
+        countdown = tick
+        tick.run()
+    }
+
+    private fun cancelCountdown() {
+        countdown?.let { ui.removeCallbacks(it) }
+        countdown = null
+        countdownText.visibility = View.GONE
+    }
+
+    // ---------- zoom ----------
+
+    private val hideZoomSlider = Runnable {
+        zoomSliderRow.visibility = View.GONE
+        zoomRow.visibility = View.VISIBLE
+    }
 
     private fun buildZoomButtons() {
         zoomRow.removeAllViews()
@@ -436,7 +860,7 @@ class MainActivity : ComponentActivity() {
         val stops = mutableListOf<Float>()
         if (zs.minZoomRatio < 0.95f) stops += zs.minZoomRatio
         stops += 1f
-        listOf(2f, 5f, 10f).filter { it <= zs.maxZoomRatio + 0.01f }.forEach { stops += it }
+        listOf(2f, 3f, 5f, 10f).filter { it <= zs.maxZoomRatio + 0.01f }.forEach { stops += it }
         zoomStops = stops
         val size = dp(44)
         for (s in stops) {
@@ -446,16 +870,66 @@ class MainActivity : ComponentActivity() {
                 setTextColor(Color.WHITE)
                 setBackgroundResource(R.drawable.zoom_pill)
                 layoutParams = LinearLayout.LayoutParams(size, size).apply {
-                    marginStart = dp(6); marginEnd = dp(6)
+                    marginStart = dp(5); marginEnd = dp(5)
                 }
-                setOnClickListener { camera?.cameraControl?.setZoomRatio(s) }
+                setOnClickListener { zoomTo(s) }
+                // podržení = plynulý posuvník zoomu
+                setOnLongClickListener { showZoomSlider(); true }
             }
             zoomRow.addView(tv)
         }
         updateZoomUi(zs.zoomRatio)
     }
 
+    /** Ve videu plynulý přechod (rychlost v nastavení), jinak okamžitě. */
+    private fun zoomTo(target: Float) {
+        val cam = camera ?: return
+        zoomAnimator?.cancel()
+        if (!boundVideo()) {
+            cam.cameraControl.setZoomRatio(target)
+            return
+        }
+        val from = cam.cameraInfo.zoomState.value?.zoomRatio ?: 1f
+        val ms = when (prefs.getInt(KEY_ZOOM_SPEED, 1)) { 0 -> 2000L; 2 -> 350L; else -> 900L }
+        zoomAnimator = ValueAnimator.ofFloat(from, target).apply {
+            duration = ms
+            interpolator = android.view.animation.AccelerateDecelerateInterpolator()
+            addUpdateListener { camera?.cameraControl?.setZoomRatio(it.animatedValue as Float) }
+            start()
+        }
+    }
+
+    private fun showZoomSlider() {
+        val zs = camera?.cameraInfo?.zoomState?.value ?: return
+        zoomSlider.progress = zoomToSlider(zs.zoomRatio)
+        zoomSliderText.text = fmtZoom(zs.zoomRatio)
+        zoomRow.visibility = View.INVISIBLE
+        zoomSliderRow.visibility = View.VISIBLE
+        ui.removeCallbacks(hideZoomSlider)
+        ui.postDelayed(hideZoomSlider, 3000)
+    }
+
+    /** Posuvník je logaritmický (stejný pohyb = stejný poměr přiblížení). */
+    private fun sliderToZoom(p: Int): Float {
+        val zs = camera?.cameraInfo?.zoomState?.value ?: return 1f
+        val min = zs.minZoomRatio
+        val max = zs.maxZoomRatio
+        return (min * Math.pow((max / min).toDouble(), p / 1000.0)).toFloat().coerceIn(min, max)
+    }
+
+    private fun zoomToSlider(r: Float): Int {
+        val zs = camera?.cameraInfo?.zoomState?.value ?: return 0
+        val min = zs.minZoomRatio
+        val max = zs.maxZoomRatio
+        if (max <= min) return 0
+        return (1000 * Math.log((r / min).toDouble()) / Math.log((max / min).toDouble())).toInt().coerceIn(0, 1000)
+    }
+
     private fun updateZoomUi(ratio: Float) {
+        if (zoomSliderRow.visibility == View.VISIBLE) {
+            zoomSliderText.text = fmtZoom(ratio)
+            if (!zoomSlider.isPressed) zoomSlider.progress = zoomToSlider(ratio)
+        }
         if (zoomStops.isEmpty()) return
         var active = 0
         zoomStops.forEachIndexed { i, s -> if (ratio + 0.01f >= s) active = i }
@@ -479,21 +953,62 @@ class MainActivity : ComponentActivity() {
         else String.format(Locale("cs", "CZ"), "%.1f×", r)
     }
 
-    private fun focusAt(x: Float, y: Float) {
-        val cam = camera ?: return
-        val point = preview.meteringPointFactory.createPoint(x, y)
-        val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
-            .setAutoCancelDuration(5, TimeUnit.SECONDS)
-            .build()
-        cam.cameraControl.startFocusAndMetering(action)
+    // ---------- ostření, expozice, zámek ----------
 
-        focusRing.x = x - focusRing.width / 2f
-        focusRing.y = y - focusRing.height / 2f
+    /** Skutečná plocha obrazu kamery v náhledu (náhled je FIT_CENTER, nahoře/dole mohou být černé pruhy). */
+    private fun previewRect(): RectF {
+        val w = preview.width.toFloat()
+        val h = preview.height.toFloat()
+        val ratio = if (is169()) 16f / 9f else 4f / 3f
+        var cw = w
+        var ch = w * ratio
+        if (ch > h) {
+            ch = h
+            cw = h / ratio
+        }
+        val left = (w - cw) / 2f
+        val top = (h - ch) / 2f
+        return RectF(left, top, left + cw, top + ch)
+    }
+
+    private fun focusAt(x: Float, y: Float, lock: Boolean) {
+        val cam = camera ?: return
+        val r = previewRect()
+        if (!r.contains(x, y)) return   // ťuknutí do černého pruhu mimo obraz – nic nedělat
+
+        if (aeAfLocked && !lock) {
+            aeAfLocked = false
+            lockLabel.visibility = View.GONE
+        }
+        val manualFocus = mode == Mode.PRO && pro.manualFocus
+        val manualExp = mode == Mode.PRO && pro.manualExposure
+        var flags = 0
+        if (!manualFocus) flags = flags or FocusMeteringAction.FLAG_AF
+        if (!manualExp) flags = flags or FocusMeteringAction.FLAG_AE
+        if (flags != 0) {
+            val point = preview.meteringPointFactory.createPoint(x, y)
+            val b = FocusMeteringAction.Builder(point, flags)
+            if (lock) b.disableAutoCancel() else b.setAutoCancelDuration(5, TimeUnit.SECONDS)
+            cam.cameraControl.startFocusAndMetering(b.build())
+        }
+        if (lock) {
+            aeAfLocked = true
+            lockLabel.visibility = View.VISIBLE
+            vibrate()
+        }
+
+        // kroužek vždy celý uvnitř obrazu
+        val hw = focusRing.width / 2f
+        val hh = focusRing.height / 2f
+        val cx = x.coerceIn(r.left + hw, r.right - hw)
+        val cy = y.coerceIn(r.top + hh, r.bottom - hh)
+        focusRing.x = cx - hw
+        focusRing.y = cy - hh
         focusRing.visibility = View.VISIBLE
         focusRing.scaleX = 1.4f; focusRing.scaleY = 1.4f
         focusRing.animate().scaleX(1f).scaleY(1f).setDuration(200).start()
 
-        if (cam.cameraInfo.exposureState.isExposureCompensationSupported) exposureRow.visibility = View.VISIBLE
+        if (cam.cameraInfo.exposureState.isExposureCompensationSupported && !manualExp) exposureRow.visibility = View.VISIBLE
         ui.removeCallbacks(hideExposure)
         ui.postDelayed(hideExposure, 4000)
     }
@@ -504,54 +1019,86 @@ class MainActivity : ComponentActivity() {
         exposureText.text = if (abs(ev) < 0.05f) "☀ 0" else String.format(Locale("cs", "CZ"), "☀ %+.1f", ev)
     }
 
-    // ---------- režimy ----------
+    // ---------- režim PRO ----------
 
-    private fun setMode(video: Boolean) {
-        if (recording != null || video == videoMode) return
-        videoMode = video
-        prefs.edit().putBoolean(KEY_VIDEO_MODE, video).apply()
-        if (video && prefs.getBoolean(KEY_AUDIO, true) &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
-        ) askAudio.launch(Manifest.permission.RECORD_AUDIO)
-        updateModeUi()
-        startCamera()
+    private fun proItems(): List<Pair<String, String>> {
+        val c = caps ?: return emptyList()
+        val l = mutableListOf<Pair<String, String>>()
+        if (c.manualSensor && c.isoValues.isNotEmpty()) l += "ISO" to ProState.fmtIso(pro.iso)
+        if (c.manualSensor && c.expValues.isNotEmpty()) l += "ČAS" to ProState.fmtExp(pro.exposureNs)
+        if (c.minFocus > 0f) l += "OSTŘENÍ" to ProState.fmtFocus(pro.focus)
+        if (c.awbValues.isNotEmpty()) l += "VB" to (c.awbValues.firstOrNull { it.first == pro.awb }?.second ?: "Auto")
+        return l
     }
 
-    private fun updateModeUi() {
-        modePhoto.setTextColor(if (videoMode) Color.WHITE else ACCENT)
-        modeVideo.setTextColor(if (videoMode) ACCENT else Color.WHITE)
-        modePhoto.setTypeface(null, if (videoMode) android.graphics.Typeface.NORMAL else android.graphics.Typeface.BOLD)
-        modeVideo.setTypeface(null, if (videoMode) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
-        shutter.setBackgroundResource(
-            when {
-                recording != null -> R.drawable.shutter_rec
-                videoMode -> R.drawable.shutter_video
-                else -> R.drawable.shutter
-            }
-        )
-        shutter.contentDescription = if (videoMode) "Nahrávat video" else "Vyfotit"
-        updateTopBar()
-    }
-
-    private fun updateTopBar() {
-        val hasFlash = camera?.cameraInfo?.hasFlashUnit() ?: true
-        flashBtn.visibility = if (!videoMode && hasFlash) View.VISIBLE else View.GONE
-        flashBtn.text = when (flashMode()) {
-            ImageCapture.FLASH_MODE_AUTO -> "Blesk: auto"
-            ImageCapture.FLASH_MODE_ON -> "Blesk: zap"
-            else -> "Blesk: vyp"
+    private fun buildProChips() {
+        proChips.removeAllViews()
+        val items = proItems()
+        if (items.isEmpty()) {
+            proChips.addView(TextView(this).apply {
+                text = "Telefon nepovoluje ruční nastavení"
+                setTextColor(Color.WHITE); textSize = 13f
+                setPadding(dp(8), dp(6), dp(8), dp(6))
+            })
+            proBarRow.visibility = View.GONE
+            return
         }
-        ratioBtn.text = if (is169()) "16:9" else "4:3"
-        val gridOn = prefs.getBoolean(KEY_GRID, false)
-        gridBtn.alpha = if (gridOn) 1f else 0.6f
-        grid.visibility = if (gridOn) View.VISIBLE else View.GONE
-        grid.ratio = if (is169()) 16f / 9f else 4f / 3f
-        flipBtn.text = if (prefs.getBoolean(KEY_FRONT, false)) "Přední" else "Zadní"
+        items.forEachIndexed { i, (key, value) ->
+            proChips.addView(TextView(this).apply {
+                text = "$key\n$value"
+                tag = key
+                gravity = Gravity.CENTER
+                textSize = 12f
+                setTextColor(if (key == proSelKey()) ACCENT else Color.WHITE)
+                setTypeface(null, if (key == proSelKey()) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+                setPadding(0, dp(4), 0, dp(4))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener {
+                    proSel = if (proSelKey() == key) -1 else i
+                    buildProChips()
+                }
+            })
+        }
+        val key = proSelKey()
+        if (key == null) {
+            proBarRow.visibility = View.GONE
+            return
+        }
+        // poloha 0 = Auto
+        val c = caps!!
+        val (count, pos) = when (key) {
+            "ISO" -> c.isoValues.size to (pro.iso?.let { c.isoValues.indexOf(it) + 1 } ?: 0)
+            "ČAS" -> c.expValues.size to (pro.exposureNs?.let { c.expValues.indexOf(it) + 1 } ?: 0)
+            "OSTŘENÍ" -> FOCUS_STEPS to (pro.focus?.let { (it / c.minFocus * (FOCUS_STEPS - 1)).roundToInt() + 1 } ?: 0)
+            else -> c.awbValues.size to (c.awbValues.indexOfFirst { it.first == pro.awb } + 1)
+        }
+        proBar.max = count
+        proBar.progress = pos.coerceIn(0, count)
+        proValue.text = items.firstOrNull { it.first == key }?.second ?: ""
+        proBarRow.visibility = View.VISIBLE
     }
 
-    private fun updateTorchUi() {
-        torchBtn.alpha = if (torchOn) 1f else 0.6f
-        torchBtn.setTextColor(if (torchOn) ACCENT else Color.WHITE)
+    private fun proSelKey(): String? = proItems().getOrNull(proSel)?.first
+
+    private fun onProBar(p: Int) {
+        val c = caps ?: return
+        val cam = camera ?: return
+        when (proSelKey()) {
+            "ISO" -> pro.iso = if (p == 0) null else c.isoValues[p - 1]
+            "ČAS" -> pro.exposureNs = if (p == 0) null else c.expValues[p - 1]
+            "OSTŘENÍ" -> pro.focus = if (p == 0) null else c.minFocus * (p - 1) / (FOCUS_STEPS - 1)
+            "VB" -> pro.awb = if (p == 0) null else c.awbValues[p - 1].first
+            else -> return
+        }
+        pro.apply(cam, c)
+        if (pro.manualExposure) exposureRow.visibility = View.GONE
+        // jen texty, ať posuvník při tažení nepřeskakuje
+        val items = proItems()
+        for (i in 0 until proChips.childCount) {
+            val tv = proChips.getChildAt(i) as? TextView ?: continue
+            items.firstOrNull { it.first == tv.tag }?.let { tv.text = "${it.first}\n${it.second}" }
+        }
+        proValue.text = items.firstOrNull { it.first == proSelKey() }?.second ?: ""
     }
 
     // ---------- focení ----------
@@ -592,14 +1139,90 @@ class MainActivity : ComponentActivity() {
                     pending.decrementAndGet()
                     shots++
                     updateCount()
-                    lastText.text = "Uloženo: ${target.name ?: "$name.jpg"}"
+                    if (!bursting) lastText.text = "Uloženo: ${target.name ?: "$name.jpg"}"
                     queueUpload(target, "$name.jpg", remoteDir)
-                    if (prefs.getBoolean(KEY_VIBRATE, true)) vibrate()
+                    if (prefs.getBoolean(KEY_VIBRATE, true) && !bursting) vibrate()
                 }
             }
 
             override fun onError(e: ImageCaptureException) {
                 runCatching { out.close() }
+                runCatching { target.delete() }
+                runOnUiThread {
+                    pending.decrementAndGet()
+                    updateCount()
+                    lastText.text = "Chyba při focení: ${e.message}"
+                }
+            }
+        })
+    }
+
+    /** Portrét bez podpory telefonu: vyfotit do paměti, rozmazat pozadí (ML Kit) a uložit. */
+    private fun takePortraitSoftware() {
+        val ic = imageCapture ?: return
+        val tree = treeDir()
+        if (tree == null) {
+            Toast.makeText(this, "Nejdřív vyber složku", Toast.LENGTH_SHORT).show()
+            pickFolder.launch(null)
+            return
+        }
+        val name = fileName(Date(), prefs.getString(KEY_PREFIX, "foto")!!.ifBlank { "foto" })
+        val remoteDir = subName()
+        val target: DocumentFile
+        try {
+            target = targetDir(tree).createFile("image/jpeg", name) ?: throw IllegalStateException("soubor nelze vytvořit")
+        } catch (e: Exception) {
+            lastText.text = "Neuloženo: ${e.message}. Zkus znovu vybrat složku v Nastavení."
+            return
+        }
+        blink()
+        pending.incrementAndGet()
+        updateCount()
+        lastText.text = "Portrét: zpracovávám…"
+        val strength = prefs.getInt(KEY_BLUR, 3)
+        val quality = prefs.getInt(KEY_JPEG, 95)
+
+        ic.takePicture(ioExecutor, object : ImageCapture.OnImageCapturedCallback() {
+            override fun onCaptureSuccess(image: ImageProxy) {
+                var msg = ""
+                var ok = false
+                try {
+                    val rot = image.imageInfo.rotationDegrees
+                    var bmp = image.toBitmap()
+                    image.close()
+                    if (rot != 0) {
+                        val m = Matrix().apply { postRotate(rot.toFloat()) }
+                        val r = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+                        if (r !== bmp) bmp.recycle()
+                        bmp = r
+                    }
+                    val blurred = PortraitBlur.apply(bmp, strength)
+                    val result = blurred ?: bmp
+                    contentResolver.openOutputStream(target.uri)?.use { result.compress(Bitmap.CompressFormat.JPEG, quality, it) }
+                        ?: throw IllegalStateException("soubor nelze otevřít")
+                    if (blurred != null) blurred.recycle()
+                    bmp.recycle()
+                    ok = true
+                    msg = if (blurred == null) "Uloženo bez rozmazání (osoba nenalezena): ${target.name ?: "$name.jpg"}"
+                    else "Uloženo: ${target.name ?: "$name.jpg"}"
+                } catch (e: Throwable) {
+                    runCatching { image.close() }
+                    runCatching { target.delete() }
+                    msg = "Chyba portrétu: ${e.message ?: e.javaClass.simpleName}"
+                }
+                runOnUiThread {
+                    pending.decrementAndGet()
+                    if (ok) {
+                        shots++
+                        queueUpload(target, "$name.jpg", remoteDir)
+                        if (prefs.getBoolean(KEY_VIBRATE, true)) vibrate()
+                    }
+                    updateCount()
+                    lastText.text = msg
+                }
+            }
+
+            override fun onError(e: ImageCaptureException) {
                 runCatching { target.delete() }
                 runOnUiThread {
                     pending.decrementAndGet()
@@ -661,6 +1284,11 @@ class MainActivity : ComponentActivity() {
                     recording = null
                     recText.visibility = View.GONE
                     setRecordingUi(false)
+                    // rychlé video podržením spouště – zpět na focení
+                    if (quickVideo) {
+                        quickVideo = false
+                        startCamera()
+                    }
                     val err = ev.error
                     if (err == VideoRecordEvent.Finalize.ERROR_NONE ||
                         err == VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE ||
@@ -685,11 +1313,14 @@ class MainActivity : ComponentActivity() {
 
     private fun setRecordingUi(rec: Boolean) {
         val en = !rec
-        modePhoto.isEnabled = en; modeVideo.isEnabled = en
-        flipBtn.isEnabled = en; ratioBtn.isEnabled = en; settingsBtn.isEnabled = en
         val a = if (rec) 0.35f else 1f
-        modePhoto.alpha = a; modeVideo.alpha = a; flipBtn.alpha = a; ratioBtn.alpha = a; settingsBtn.alpha = a
+        for (v in listOf<View>(modeRow, flipBtn, ratioBtn, settingsBtn, timerBtn)) {
+            v.isEnabled = en
+            v.alpha = a
+        }
+        for (i in 0 until modeRow.childCount) modeRow.getChildAt(i).isEnabled = en
         updateModeUi()
+        if (!rec) updateTopBar()
     }
 
     private fun fmtDuration(nanos: Long): String {
@@ -757,7 +1388,7 @@ class MainActivity : ComponentActivity() {
         val busy = SyncStore.running.value == true
         uploadBtn.visibility = if (serverReady || n > 0) View.VISIBLE else View.GONE
         uploadBtn.text = when {
-            busy -> "⇪ Odesílám…"
+            busy -> SyncStore.progress.value?.let { "⇪ ${it.overallPct} %" } ?: "⇪ Odesílám…"
             n > 0 -> "⇪ Odeslat ($n)"
             else -> "⇪ Odesláno"
         }
@@ -782,6 +1413,13 @@ class MainActivity : ComponentActivity() {
                 Toast.makeText(this, "Nejsi na Wi-Fi – odesílání přes data je v nastavení serveru vypnuté.", Toast.LENGTH_LONG).show()
                 return false
             }
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            !prefs.getBoolean(KEY_NOTIF_ASKED, false)
+        ) {
+            prefs.edit().putBoolean(KEY_NOTIF_ASKED, true).apply()
+            askNotif.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         return true
     }
@@ -825,7 +1463,8 @@ class MainActivity : ComponentActivity() {
             val name: TextView,
             val info: TextView,
             val send: TextView,
-            val skip: TextView
+            val skip: TextView,
+            val bar: android.widget.ProgressBar
         ) { var key: String = "" }
 
         lateinit var adapter: android.widget.BaseAdapter
@@ -870,6 +1509,12 @@ class MainActivity : ComponentActivity() {
                         setPadding(dp(10), 0, dp(4), 0)
                         layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                         addView(name); addView(info)
+                        addView(android.widget.ProgressBar(this@MainActivity, null, android.R.attr.progressBarStyleHorizontal).apply {
+                            max = 100
+                            visibility = View.GONE
+                            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(6)).apply { topMargin = dp(4) }
+                            tag = "bar"
+                        })
                     }
                     fun action(t: String) = TextView(this@MainActivity).apply {
                         text = t; textSize = 14f; gravity = Gravity.CENTER
@@ -884,7 +1529,7 @@ class MainActivity : ComponentActivity() {
                         setPadding(dp(16), dp(6), dp(8), dp(6))
                         addView(img); addView(texts); addView(send); addView(skip)
                     }
-                    h = Holder(img, name, info, send, skip)
+                    h = Holder(img, name, info, send, skip, texts.findViewWithTag("bar"))
                     row.tag = h
                 } else {
                     row = convertView
@@ -902,7 +1547,14 @@ class MainActivity : ComponentActivity() {
                 ).filter { it.isNotEmpty() }.joinToString(" · ")
 
                 val isSending = key in sending
-                h.send.text = if (isSending) "čeká…" else "Odeslat"
+                val pr = SyncStore.progress.value?.takeIf { it.uri == key }
+                h.send.text = when {
+                    pr != null -> "${pr.pct} %" + (if (pr.speed.isNotEmpty()) "\n${pr.speed}" else "")
+                    isSending -> "čeká…"
+                    else -> "Odeslat"
+                }
+                h.bar.visibility = if (pr != null) View.VISIBLE else View.GONE
+                h.bar.progress = pr?.pct ?: 0
                 h.send.isEnabled = !isSending
                 h.send.alpha = if (isSending) 0.5f else 1f
                 h.send.setOnClickListener {
@@ -966,8 +1618,47 @@ class MainActivity : ComponentActivity() {
         } else {
             header.text = "Cíl: ${target!!.title} – načítám…"
         }
+        // průběh odesílání přímo v seznamu (hláška na hlavní obrazovce je pod dialogem schovaná)
+        val progress = TextView(this).apply {
+            setPadding(dp(24), 0, dp(24), dp(8))
+            textSize = 13f
+            setTextColor(ACCENT)
+            visibility = View.GONE
+        }
         box.addView(header)
+        box.addView(progress)
+        val overallBar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            visibility = View.GONE
+            setPadding(dp(24), 0, dp(24), 0)
+        }
+        box.addView(overallBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(10)).apply {
+            marginStart = dp(24); marginEnd = dp(24); bottomMargin = dp(8)
+        })
+        val obsProgress = androidx.lifecycle.Observer<SyncStore.Progress?> { pr ->
+            if (pr == null) {
+                overallBar.visibility = View.GONE
+            } else {
+                overallBar.visibility = View.VISIBLE
+                overallBar.progress = pr.overallPct
+                progress.text = "Odesílám ${pr.index}/${pr.total} · celkem ${pr.overallPct} %" +
+                    (if (pr.speed.isNotEmpty()) " · ${pr.speed}" else "")
+                progress.visibility = View.VISIBLE
+            }
+            adapter.notifyDataSetChanged()
+        }
         box.addView(listView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(420)))
+
+        val obsChanged = androidx.lifecycle.Observer<Int> { reload() }
+        lateinit var obsRunning: androidx.lifecycle.Observer<Boolean>
+        val obsStatus = androidx.lifecycle.Observer<String?> { msg ->
+            // během přenosu ukazuje stav celkový průběh (obsProgress), hláška jen na konci
+            if (SyncStore.progress.value != null && msg != null && !msg.startsWith("✔") && !msg.startsWith("✘")) return@Observer
+            if (!msg.isNullOrEmpty() && (SyncStore.running.value == true || msg.startsWith("✔") || msg.startsWith("✘") || msg.startsWith("Odesílání zastaveno"))) {
+                progress.text = msg
+                progress.visibility = View.VISIBLE
+            }
+        }
 
         val dlg = AlertDialog.Builder(this)
             .setTitle("K odeslání na server")
@@ -976,12 +1667,31 @@ class MainActivity : ComponentActivity() {
             .setNeutralButton("Zrušit vše", null)
             .setNegativeButton("Zavřít", null)
             .show()
+            .pauseCamera {
+                SyncStore.changed.removeObserver(obsChanged)
+                SyncStore.running.removeObserver(obsRunning)
+                SyncStore.status.removeObserver(obsStatus)
+                SyncStore.progress.removeObserver(obsProgress)
+            }
 
-        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+        val sendBtn = dlg.getButton(AlertDialog.BUTTON_POSITIVE)
+        sendBtn.setOnClickListener {
+            if (SyncStore.running.value == true) {
+                SyncStore.stop(this)
+                return@setOnClickListener
+            }
             if (items.isEmpty() || !canSend()) return@setOnClickListener
             items.forEach { sending += it.uri.toString() }
             adapter.notifyDataSetChanged()
             SyncStore.start(this, target!!.id)
+        }
+        obsRunning = androidx.lifecycle.Observer { busy ->
+            sendBtn.text = if (busy == true) "Zastavit odesílání" else "Odeslat vše"
+            if (busy != true && sending.isNotEmpty()) {
+                sending.clear()
+                adapter.notifyDataSetChanged()
+            }
+            updateHeader()
         }
         dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
             if (items.isEmpty()) return@setOnClickListener
@@ -998,10 +1708,11 @@ class MainActivity : ComponentActivity() {
                 .show()
         }
 
-        // obnovovat seznam během odesílání
-        val obs = androidx.lifecycle.Observer<Int> { reload() }
-        SyncStore.changed.observe(this, obs)
-        dlg.setOnDismissListener { SyncStore.changed.removeObserver(obs) }
+        // obnovovat seznam a stav během odesílání
+        SyncStore.changed.observe(this, obsChanged)
+        SyncStore.running.observe(this, obsRunning)
+        SyncStore.status.observe(this, obsStatus)
+        SyncStore.progress.observe(this, obsProgress)
         reload()
     }
 
@@ -1084,6 +1795,19 @@ class MainActivity : ComponentActivity() {
         val videoQ = spinner(listOf("4K (UHD 2160p)", "Full HD 1080p", "HD 720p", "SD 480p"), prefs.getInt(KEY_VIDEO_Q, 1))
         val audio = CheckBox(this).apply { text = "Nahrávat zvuk u videa"; isChecked = prefs.getBoolean(KEY_AUDIO, true) }
         val vib = CheckBox(this).apply { text = "Zavibrovat po uložení"; isChecked = prefs.getBoolean(KEY_VIBRATE, true) }
+        val gridCb = CheckBox(this).apply { text = "Mřížka (třetiny)"; isChecked = prefs.getBoolean(KEY_GRID, false) }
+        val levelCb = CheckBox(this).apply { text = "Vodováha"; isChecked = prefs.getBoolean(KEY_LEVEL, false) }
+        val hold = spinner(listOf("Rychlé video", "Sériové snímky"), prefs.getInt(KEY_HOLD, HOLD_VIDEO))
+        val zoomSpeed = spinner(listOf("Pomalý", "Střední", "Rychlý"), prefs.getInt(KEY_ZOOM_SPEED, 1))
+        // snímková frekvence jen z těch, které kamera umí (zjištěno při posledním spuštění)
+        val fpsValues = (caps?.fps?.takeIf { it.isNotEmpty() } ?: listOf(30))
+        val fps = spinner(fpsValues.map { "$it fps" }, fpsValues.indexOf(prefs.getInt(KEY_FPS, 30)).let { if (it < 0) fpsValues.indexOf(30).coerceAtLeast(0) else it })
+        val stab = CheckBox(this).apply {
+            text = if (caps?.stabilization == false) "Stabilizace videa (telefon nepodporuje)" else "Stabilizace videa"
+            isChecked = prefs.getBoolean(KEY_STAB, true)
+            isEnabled = caps?.stabilization != false
+        }
+        val blur = spinner(listOf("Slabé", "Mírné", "Střední", "Silné", "Velmi silné"), prefs.getInt(KEY_BLUR, 3) - 1)
         val folderBtn = Button(this).apply {
             text = "Změnit složku…"
             setOnClickListener { pickFolder.launch(treeUri()) }
@@ -1112,6 +1836,17 @@ class MainActivity : ComponentActivity() {
         box.addView(label("Kvalita videa (když ji telefon neumí, použije nejbližší nižší)"))
         box.addView(videoQ)
         box.addView(audio)
+        box.addView(label("Snímková frekvence videa"))
+        box.addView(fps)
+        box.addView(stab)
+        box.addView(label("Rychlost plynulého zoomu ve videu"))
+        box.addView(zoomSpeed)
+        box.addView(label("Podržení spouště (FOTO, PRO)"))
+        box.addView(hold)
+        box.addView(label(if (bokehAvailable) "Portrét: rozmazání dělá fotoaparát telefonu" else "Síla rozmazání pozadí (Portrét)"))
+        if (!bokehAvailable) box.addView(blur)
+        box.addView(gridCb)
+        box.addView(levelCb)
         box.addView(vib)
 
         AlertDialog.Builder(this)
@@ -1129,16 +1864,26 @@ class MainActivity : ComponentActivity() {
                     .putInt(KEY_VIDEO_Q, videoQ.selectedItemPosition)
                     .putBoolean(KEY_AUDIO, audio.isChecked)
                     .putBoolean(KEY_VIBRATE, vib.isChecked)
+                    .putBoolean(KEY_GRID, gridCb.isChecked)
+                    .putBoolean(KEY_LEVEL, levelCb.isChecked)
+                    .putInt(KEY_HOLD, hold.selectedItemPosition)
+                    .putInt(KEY_ZOOM_SPEED, zoomSpeed.selectedItemPosition)
+                    .putInt(KEY_FPS, fpsValues[fps.selectedItemPosition.coerceIn(0, fpsValues.size - 1)])
+                    .putBoolean(KEY_STAB, stab.isChecked)
+                    .putInt(KEY_BLUR, blur.selectedItemPosition + 1)
                     .apply()
                 subDirCache.clear()
                 updateFolderLabel()
-                if (videoMode && audio.isChecked &&
+                updateTopBar()
+                if (levelCb.isChecked) level.start() else level.stop()
+                if (mode == Mode.VIDEO && audio.isChecked &&
                     ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
                 ) askAudio.launch(Manifest.permission.RECORD_AUDIO)
                 startCamera()
             }
             .setNegativeButton("Zrušit", null)
             .show()
+            .pauseCamera()
     }
 
     /** Seznam serverových profilů: výběr aktivního, úprava, přidání. */
@@ -1165,10 +1910,12 @@ class MainActivity : ComponentActivity() {
                         } else editServer(c)
                     }
                     .show()
+                    .pauseCamera()
             }
             .setPositiveButton("Přidat server…") { _, _ -> editServer(null) }
             .setNegativeButton("Zavřít", null)
             .show()
+            .pauseCamera()
     }
 
     /** Úprava / založení profilu serveru (SMB, FTP, FTPS, SFTP). */
@@ -1301,6 +2048,7 @@ class MainActivity : ComponentActivity() {
             .setNeutralButton("Vyzkoušet", null)
             .setNegativeButton("Zrušit", null)
             .show()
+            .pauseCamera()
 
         dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val c = current()
@@ -1359,5 +2107,18 @@ class MainActivity : ComponentActivity() {
         const val KEY_VIDEO_Q = "videoQ"
         const val KEY_AUDIO = "audio"
         const val KEY_VIDEO_MODE = "videoMode"
+        const val KEY_NOTIF_ASKED = "notifAsked"
+        const val KEY_MODE = "mode"
+        const val KEY_TIMER = "timer"
+        const val KEY_HDR = "hdr"
+        const val KEY_LEVEL = "level"
+        const val KEY_HOLD = "hold"
+        const val KEY_ZOOM_SPEED = "zoomSpeed"
+        const val KEY_FPS = "fps"
+        const val KEY_STAB = "stab"
+        const val KEY_BLUR = "blur"
+        const val HOLD_VIDEO = 0
+        const val HOLD_BURST = 1
+        const val FOCUS_STEPS = 40
     }
 }

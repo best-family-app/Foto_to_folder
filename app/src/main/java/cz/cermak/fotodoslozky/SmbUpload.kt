@@ -214,7 +214,7 @@ object ServerSettings {
 
 /** Otevřené spojení se serverem. Cesty v [subDir] používají „/“. */
 interface Uploader {
-    /** Nahraje soubor (nejdřív jako .part, pak přejmenuje; při shodě názvu přidá (1), (2)…). Vrací konečný název. */
+    /** Nahraje soubor (nejdřív jako .part, pak přejmenuje; při shodě názvu přidá (1), (2)…). Vrací cestu na serveru. */
     fun upload(subDir: String, fileName: String, input: InputStream): String
     /** Vytvoří cílovou složku, zapíše a smaže zkušební soubor. */
     fun probe()
@@ -222,13 +222,25 @@ interface Uploader {
 
 object Transfer {
 
-    /** Otevře spojení podle typu serveru, předá [Uploader] a vše zase zavře. */
-    fun <T> open(ctx: Context, cfg: ServerCfg, block: (Uploader) -> T): T {
+    /** Uzavře právě otevřené spojení (tlačítko Zastavit) – přeruší i zablokovaný přenos. */
+    @Volatile
+    var abortHook: (() -> Unit)? = null
+
+    fun abort() {
+        abortHook?.let { runCatching { it() } }
+    }
+
+    /** Otevře spojení podle typu serveru, předá [Uploader] a vše zase zavře. [step] hlásí průběh. */
+    fun <T> open(ctx: Context, cfg: ServerCfg, step: (String) -> Unit = {}, block: (Uploader) -> T): T {
         require(cfg.isValid) { "Chybí adresa serveru" }
-        return when (cfg.proto) {
-            Proto.SMB -> Smb.open(cfg, block)
-            Proto.FTP, Proto.FTPS -> Ftp.open(cfg, block)
-            Proto.SFTP -> Sftp.open(ctx, cfg, block)
+        try {
+            return when (cfg.proto) {
+                Proto.SMB -> Smb.open(cfg, step, block)
+                Proto.FTP, Proto.FTPS -> Ftp.open(cfg, step, block)
+                Proto.SFTP -> Sftp.open(ctx, cfg, step, block)
+            }
+        } finally {
+            abortHook = null
         }
     }
 
@@ -264,9 +276,12 @@ object Smb {
 
     private fun join(vararg p: String) = Transfer.parts(*p).joinToString("\\")
 
-    fun <T> open(cfg: ServerCfg, block: (Uploader) -> T): T {
+    fun <T> open(cfg: ServerCfg, step: (String) -> Unit, block: (Uploader) -> T): T {
         return client().use { c ->
+            Transfer.abortHook = { c.close() }
+            step("Připojuji k ${cfg.host}…")
             c.connect(cfg.host, cfg.port).use { conn ->
+                step("Přihlašuji…")
                 val auth = if (cfg.user.isEmpty()) AuthenticationContext.anonymous()
                 else AuthenticationContext(cfg.user, cfg.password.toCharArray(), cfg.domain.ifEmpty { null })
                 val session = conn.authenticate(auth)
@@ -308,7 +323,7 @@ object Smb {
                 f.outputStream.use { out -> input.copyTo(out, 1 shl 16) }
                 f.rename(join(dir, finalName))
             }
-            return finalName
+            return "\\\\" + cfg.host + "\\" + cfg.share + "\\" + join(dir, finalName)
         }
 
         override fun probe() {
@@ -326,17 +341,25 @@ object Smb {
 /** FTP a FTPS (explicitní TLS). Pasivní režim, binární přenos, UTF-8 názvy. */
 object Ftp {
 
-    fun <T> open(cfg: ServerCfg, block: (Uploader) -> T): T {
+    fun <T> open(cfg: ServerCfg, step: (String) -> Unit, block: (Uploader) -> T): T {
         val c: FTPClient = if (cfg.proto == Proto.FTPS) FTPSClient(false).apply {
             if (cfg.trustAll) setTrustManager(TrustManagerUtils.getAcceptAllTrustManager())
         } else FTPClient()
         c.controlEncoding = "UTF-8"
         c.setConnectTimeout(20_000)
         c.setDefaultTimeout(60_000)
+        // bez přenosu dat déle než 60 s = chyba (dřív se mohlo čekat donekonečna)
+        c.setDataTimeout(Duration.ofSeconds(60))
+        // velké bloky – výchozí 1 kB je výrazně pomalejší
+        c.bufferSize = 256 * 1024
+        c.setSendDataSocketBufferSize(256 * 1024)
+        Transfer.abortHook = { c.disconnect() }
         try {
+            step("Připojuji k ${cfg.host}:${cfg.port}…")
             c.connect(cfg.host, cfg.port)
             if (!FTPReply.isPositiveCompletion(c.replyCode)) throw IOException("FTP server odmítl spojení: ${c.replyString.trim()}")
             c.soTimeout = 60_000
+            step("Přihlašuji…")
             val user = cfg.user.ifEmpty { "anonymous" }
             val pass = if (cfg.user.isEmpty()) "foto@" else cfg.password
             if (!c.login(user, pass)) throw IOException("FTP přihlášení: ${c.replyString.trim()}")
@@ -347,7 +370,6 @@ object Ftp {
             runCatching { c.sendCommand("OPTS UTF8 ON") }
             c.enterLocalPassiveMode()
             c.setFileType(FTP.BINARY_FILE_TYPE)
-            c.setControlKeepAliveTimeout(Duration.ofSeconds(30))
             return block(Up(c, cfg))
         } finally {
             runCatching { if (c.isConnected) c.logout() }
@@ -379,15 +401,24 @@ object Ftp {
         override fun upload(subDir: String, fileName: String, input: InputStream): String {
             val dir = dirPath(subDir)
             ensureDirs(dir)
-            val existing = (c.listNames() ?: emptyArray()).map { it.substringAfterLast('/') }.toSet()
+            // existence ověřit dotazem SIZE na konkrétní soubor (výpis složky přes datové spojení se u některých serverů zasekne)
             val (base, ext) = Transfer.splitName(fileName)
             var finalName = fileName
             var n = 1
-            while (finalName in existing) finalName = "$base ($n)$ext".also { n++ }
+            while (n < 100 && exists(finalName)) finalName = "$base ($n)$ext".also { n++ }
             val tmp = "$fileName.part"
             if (!c.storeFile(tmp, input)) throw IOException("Zápis $fileName selhal: ${c.replyString.trim()}")
             if (!c.rename(tmp, finalName)) throw IOException("Přejmenování $fileName selhalo: ${c.replyString.trim()}")
-            return finalName
+            return dir.trimEnd('/') + "/" + finalName
+        }
+
+        /** 213 = soubor existuje; cokoli jiného (550, nepodporováno) = bereme jako neexistuje. */
+        private fun exists(name: String): Boolean = try {
+            c.sendCommand("SIZE", name) == 213
+        } catch (e: IOException) {
+            throw e
+        } catch (e: Exception) {
+            false
         }
 
         override fun probe() {
@@ -403,7 +434,7 @@ object Ftp {
 /** SFTP přes SSH. Klíč serveru se při prvním spojení zapamatuje a pak se kontroluje. */
 object Sftp {
 
-    fun <T> open(ctx: Context, cfg: ServerCfg, block: (Uploader) -> T): T {
+    fun <T> open(ctx: Context, cfg: ServerCfg, step: (String) -> Unit, block: (Uploader) -> T): T {
         val jsch = JSch()
         val session = jsch.getSession(cfg.user.ifEmpty { "anonymous" }, cfg.host, cfg.port)
         session.setPassword(cfg.password)
@@ -422,7 +453,9 @@ object Sftp {
             ): Array<String> = Array(prompt?.size ?: 0) { cfg.password }
         })
         session.timeout = 60_000
+        Transfer.abortHook = { session.disconnect() }
         try {
+            step("Připojuji k ${cfg.host}:${cfg.port} a přihlašuji…")
             session.connect(20_000)
             val fp = session.hostKey.getFingerPrint(jsch)
             if (cfg.hostKey.isNotEmpty() && cfg.hostKey != fp) {
@@ -479,7 +512,7 @@ object Sftp {
             val tmp = "$dir/$fileName.part"
             ch.put(input, tmp, ChannelSftp.OVERWRITE)
             ch.rename(tmp, "$dir/$finalName")
-            return finalName
+            return "$dir/$finalName"
         }
 
         override fun probe() {
@@ -514,8 +547,19 @@ object SyncStore {
     private const val WORK_LEGACY = "smb-upload"
     private const val WORK = "smb-upload-manual"
 
+    /** Průběh odesílání pro seznam a tlačítko (null = nic se neodesílá). */
+    data class Progress(
+        val uri: String,        // právě odesílaný soubor
+        val pct: Int,           // jeho průběh 0–100
+        val speed: String,      // např. „2,1 MB/s“
+        val index: Int,         // pořadí (od 1)
+        val total: Int,         // počet souborů v dávce
+        val overallPct: Int     // celkem 0–100 podle velikosti
+    )
+
     val pending = MutableLiveData(0)
     val running = MutableLiveData(false)
+    val progress = MutableLiveData<Progress?>(null)
     val status = MutableLiveData<String?>(null)
     /** Zvýší se po každé změně – seznam se podle toho obnoví. */
     val changed = MutableLiveData(0)
@@ -650,8 +694,21 @@ object SyncStore {
         changed.postValue((changed.value ?: 0) + 1)
     }
 
+    /** Při startu aplikace: zrušit automatické pokusy z verze 1.2 i případné zaseknuté odesílání. */
     fun cancelLegacy(ctx: Context) {
-        WorkManager.getInstance(ctx.applicationContext).cancelUniqueWork(WORK_LEGACY)
+        val wm = WorkManager.getInstance(ctx.applicationContext)
+        wm.cancelUniqueWork(WORK_LEGACY)
+        wm.cancelUniqueWork(WORK)
+        running.postValue(false)
+    }
+
+    /** Tlačítko Zastavit: zrušit frontu odesílání a přerušit právě běžící přenos. */
+    fun stop(ctx: Context) {
+        WorkManager.getInstance(ctx.applicationContext).cancelUniqueWork(WORK)
+        Transfer.abort()
+        running.value = false
+        progress.value = null
+        status.value = "Odesílání zastaveno – soubory zůstávají v seznamu."
     }
 
     /** Odeslání jen na pokyn uživatele: všechny neodeslané, nebo vybrané položky. Bez automatického opakování. */
@@ -685,37 +742,123 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
                 return Result.success()
             }
             var done = 0
-            Transfer.open(ctx, cfg) { up ->
+            var lastPath = ""
+            val totalBytes = items.sumOf { it.size }.coerceAtLeast(1L)
+            var bytesBefore = 0L
+            // služba v popředí: přenos běží dál i po přepnutí do jiné aplikace
+            foreground("Připojuji k ${cfg.title}…", -1)
+            Transfer.open(ctx, cfg, step = {
+                SyncStore.status.postValue("${cfg.title}: $it")
+                foreground(it, -1)
+            }) { up ->
                 for ((i, item) in items.withIndex()) {
+                    if (isStopped) throw IOException("Zastaveno")
                     if (SyncStore.isDone(ctx, cfg.id, item.uri)) continue
-                    SyncStore.status.postValue("${cfg.title}: odesílám ${i + 1}/${items.size} – ${item.name}")
-                    val input: InputStream? = try {
+                    val label = "${cfg.title}: ${i + 1}/${items.size} ${item.name}"
+                    SyncStore.status.postValue("$label – začínám…")
+                    val raw: InputStream? = try {
                         ctx.contentResolver.openInputStream(item.uri)
                     } catch (e: FileNotFoundException) {
                         null
                     } catch (e: SecurityException) {
                         null
                     }
-                    if (input == null) continue
-                    input.use { up.upload(item.dir, item.name, it) }
+                    if (raw == null) {
+                        bytesBefore += item.size
+                        continue
+                    }
+                    var lastPct = -1
+                    var lastTime = 0L
+                    val started = System.currentTimeMillis()
+                    val buffered = java.io.BufferedInputStream(raw, 64 * 1024)
+                    val input = ProgressInputStream(buffered, { isStopped }) { read ->
+                        val pct = if (item.size > 0) (read * 100 / item.size).toInt().coerceIn(0, 100) else 0
+                        val now = System.currentTimeMillis()
+                        if (pct != lastPct && (now - lastTime > 500 || pct == 100)) {
+                            lastPct = pct; lastTime = now
+                            val secs = ((now - started) / 1000.0).coerceAtLeast(0.1)
+                            val speed = String.format(java.util.Locale("cs", "CZ"), "%.1f MB/s", read / 1e6 / secs)
+                            SyncStore.status.postValue("$label – $pct % · $speed")
+                            val overall = ((bytesBefore + read) * 100 / totalBytes).toInt().coerceIn(0, 100)
+                            SyncStore.progress.postValue(
+                                SyncStore.Progress(item.uri.toString(), pct, speed, i + 1, items.size, overall)
+                            )
+                            foreground("${i + 1}/${items.size} ${item.name} · $speed", pct)
+                        }
+                    }
+                    SyncStore.progress.postValue(SyncStore.Progress(item.uri.toString(), 0, "", i + 1, items.size,
+                        (bytesBefore * 100 / totalBytes).toInt().coerceIn(0, 100)))
+                    lastPath = input.use { up.upload(item.dir, item.name, it) }
+                    bytesBefore += item.size
                     SyncStore.markSent(ctx, cfg.id, item.uri)
                     if (cfg.deleteAfter) runCatching { DocumentFile.fromSingleUri(ctx, item.uri)?.delete() }
                     done++
                     SyncStore.refresh(ctx)
                 }
             }
-            SyncStore.status.postValue("✔ ${cfg.title}: odesláno $done")
+            SyncStore.status.postValue(
+                when (done) {
+                    0 -> "${cfg.title}: nic se neodeslalo (soubory v telefonu už nejsou)."
+                    1 -> "✔ Odesláno: $lastPath"
+                    else -> "✔ ${cfg.title}: odesláno $done, poslední $lastPath"
+                }
+            )
             return Result.success()
         } catch (e: Exception) {
-            SyncStore.status.postValue(errorText(e))
+            SyncStore.status.postValue(
+                if (isStopped) "Odesílání zastaveno – soubory zůstávají v seznamu." else errorText(e)
+            )
             return Result.failure()
         } finally {
+            SyncStore.progress.postValue(null)
             SyncStore.refresh(ctx)
             SyncStore.running.postValue(false)
         }
     }
 
+    override fun onStopped() {
+        Transfer.abort()
+    }
+
+    /** Oznámení s průběhem; zároveň drží přenos jako službu v popředí. pct < 0 = neurčitý průběh. */
+    private fun foreground(text: String, pct: Int) {
+        try {
+            val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+            if (android.os.Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL) == null) {
+                nm.createNotificationChannel(
+                    android.app.NotificationChannel(CHANNEL, "Odesílání na server", android.app.NotificationManager.IMPORTANCE_LOW)
+                )
+            }
+            val open = android.app.PendingIntent.getActivity(
+                applicationContext, 0,
+                android.content.Intent(applicationContext, MainActivity::class.java)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                android.app.PendingIntent.FLAG_IMMUTABLE
+            )
+            val stop = WorkManager.getInstance(applicationContext).createCancelPendingIntent(id)
+            val n = androidx.core.app.NotificationCompat.Builder(applicationContext, CHANNEL)
+                .setSmallIcon(android.R.drawable.stat_sys_upload)
+                .setContentTitle("Foto do složky – odesílám")
+                .setContentText(text)
+                .setOnlyAlertOnce(true)
+                .setOngoing(true)
+                .setContentIntent(open)
+                .setProgress(100, pct.coerceAtLeast(0), pct < 0)
+                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Zastavit", stop)
+                .build()
+            val info = if (android.os.Build.VERSION.SDK_INT >= 29)
+                androidx.work.ForegroundInfo(NOTIF_ID, n, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            else androidx.work.ForegroundInfo(NOTIF_ID, n)
+            setForegroundAsync(info).get()
+        } catch (e: Exception) {
+            // bez oznámení / služby v popředí přenos pokračuje (jen ho systém může na pozadí brzdit)
+        }
+    }
+
     companion object {
+        const val CHANNEL = "upload"
+        const val NOTIF_ID = 4711
+
         /** Srozumitelná hláška; u chyb přihlášení výslovně varovat před dalšími pokusy. */
         fun errorText(e: Throwable): String {
             val m = e.message ?: e.javaClass.simpleName
@@ -737,5 +880,32 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
                 else -> "✘ Odeslání selhalo: $m"
             }
         }
+    }
+}
+
+/** Počítá přečtené bajty (průběh v %) a umožní přenos přerušit. */
+class ProgressInputStream(
+    private val inner: InputStream,
+    private val cancelled: () -> Boolean,
+    private val onRead: (Long) -> Unit
+) : java.io.FilterInputStream(inner) {
+    private var total = 0L
+
+    private fun check() {
+        if (cancelled()) throw IOException("Zastaveno")
+    }
+
+    override fun read(): Int {
+        check()
+        val b = inner.read()
+        if (b >= 0) { total++; onRead(total) }
+        return b
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        check()
+        val n = inner.read(b, off, len)
+        if (n > 0) { total += n; onRead(total) }
+        return n
     }
 }
