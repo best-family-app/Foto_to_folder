@@ -105,6 +105,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var lastText: TextView
     private lateinit var recText: TextView
     private lateinit var lockLabel: TextView
+    private lateinit var updatePill: TextView
     private lateinit var torchBtn: Button
     private lateinit var settingsBtn: Button
     private lateinit var flashBtn: TextView
@@ -214,6 +215,8 @@ class MainActivity : ComponentActivity() {
         lastText = findViewById(R.id.last)
         recText = findViewById(R.id.rec)
         lockLabel = findViewById(R.id.lock_label)
+        updatePill = findViewById(R.id.update_pill)
+        updatePill.setOnClickListener { onUpdatePill() }
         torchBtn = findViewById(R.id.torch)
         settingsBtn = findViewById(R.id.settings)
         flashBtn = findViewById(R.id.flash_mode)
@@ -375,6 +378,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        refreshUpdatePill()
         updateFolderLabel()
         refreshPending()
         if (prefs.getBoolean(KEY_LEVEL, false)) level.start() else level.stop()
@@ -2608,6 +2612,46 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
+    /** Verze (název) staženého instalačního souboru, null = není. */
+    private fun downloadedApkName(): String? {
+        val f = updateApkFile()
+        if (!f.exists()) return null
+        return runCatching { packageManager.getPackageArchiveInfo(f.path, 0)?.versionName }.getOrNull()
+    }
+
+    /** Štítek na hlavní obrazovce: průběh stahování, nebo „Nainstalovat“, když je novější verze stažená. */
+    private fun refreshUpdatePill() {
+        if (updDownloading) {
+            updatePill.text = "⬇ Stahuji aktualizaci $updPct %"
+            updatePill.visibility = View.VISIBLE
+            return
+        }
+        ioExecutor.execute {
+            val ready = downloadedApkVersion() > currentVersionCode()
+            val name = if (ready) downloadedApkName() ?: "" else ""
+            runOnUiThread {
+                if (updDownloading) return@runOnUiThread
+                updatePill.text = "⬆ Nainstalovat aktualizaci $name".trim()
+                updatePill.visibility = if (ready) View.VISIBLE else View.GONE
+            }
+        }
+    }
+
+    private fun onUpdatePill() {
+        if (updDownloading) {
+            showAbout()
+            return
+        }
+        if (!requestInstallPermission()) return
+        val f = updateApkFile()
+        if (downloadedApkVersion() <= currentVersionCode()) {
+            refreshUpdatePill()
+            return
+        }
+        Toast.makeText(this, "Před instalací vypni Automatické blokování", Toast.LENGTH_SHORT).show()
+        launchInstall(f)?.let { err -> Toast.makeText(this, "Instalaci nejde spustit: $err", Toast.LENGTH_LONG).show() }
+    }
+
     /** Stáhne APK na pozadí (pokračuje i po zavření okna). Instalace se spustí jen se souhlasem. */
     private fun startUpdateDownload(u: UpdateInfo) {
         if (updDownloading) return
@@ -2615,6 +2659,7 @@ class MainActivity : ComponentActivity() {
         updPct = 0
         updError = null
         updListener?.invoke()
+        refreshUpdatePill()
         Thread {
             try {
                 val dir = java.io.File(cacheDir, "update").apply { mkdirs() }
@@ -2636,7 +2681,10 @@ class MainActivity : ComponentActivity() {
                                 val pct = if (total > 0) (read * 100 / total).toInt() else 0
                                 if (pct != updPct) {
                                     updPct = pct
-                                    runOnUiThread { updListener?.invoke() }
+                                    runOnUiThread {
+                                        updListener?.invoke()
+                                        refreshUpdatePill()
+                                    }
                                 }
                             }
                         }
@@ -2654,22 +2702,17 @@ class MainActivity : ComponentActivity() {
                         open()
                         launchInstall(f)?.let { err -> updError = "Instalaci nejde spustit: $err"; open() }
                     } else {
-                        // okno je zavřené → jen se zeptat
-                        AlertDialog.Builder(this)
-                            .setTitle("Aktualizace stažená")
-                            .setMessage("Verze ${u.name} je připravená. Před instalací vypni Automatické blokování.")
-                            .setPositiveButton("Nainstalovat") { _, _ ->
-                                launchInstall(f)?.let { err -> Toast.makeText(this, "Instalaci nejde spustit: $err", Toast.LENGTH_LONG).show() }
-                            }
-                            .setNegativeButton("Později", null)
-                            .show()
+                        // okno je zavřené → nepřerušovat focení, jen hláška a štítek ⬆ nahoře
+                        Toast.makeText(this, "Aktualizace ${u.name} stažená – ťukni na ⬆ nahoře", Toast.LENGTH_LONG).show()
                     }
+                    refreshUpdatePill()
                 }
             } catch (e: Exception) {
                 runOnUiThread {
                     updDownloading = false
                     updError = "Stažení selhalo: ${e.message ?: e.javaClass.simpleName}"
                     updListener?.invoke()
+                    refreshUpdatePill()
                 }
             }
         }.start()
