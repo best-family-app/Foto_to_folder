@@ -2002,6 +2002,7 @@ class MainActivity : ComponentActivity() {
             header.text = when {
                 showSent && t != null -> if (items.isEmpty()) "Žádné odeslané fotky v telefonu."
                     else "Odesláno na ${t.title}: ${items.size} (${fmtSize(total)})"
+                items.isEmpty() && dirFilter != null -> "Ve složce ${dirFilter!!.ifEmpty { "hlavní složka" }} nic nezbylo."
                 items.isEmpty() && t == null -> "Ve složce nejsou žádné fotky ani videa."
                 items.isEmpty() -> "Vše je odesláno na ${t!!.title}. 👍"
                 t == null -> "Ve složce: ${items.size} (${fmtSize(total)}) · server není nastavený"
@@ -2076,6 +2077,9 @@ class MainActivity : ComponentActivity() {
         fun rebuildChips() {
             chipRow.removeAllViews()
             val groups = allItems.groupBy { it.dir }.toSortedMap()
+            // vybraná složka zůstává, i když se vyprázdnila (např. po přesunu fotek jinam)
+            val df = dirFilter
+            if (df != null && df !in groups) groups[df] = emptyList()
             // vždy vidět, i s jedinou složkou – je jasné, odkud fotky jsou
             chipScroll.visibility = if (groups.isNotEmpty()) View.VISIBLE else View.GONE
             fun chip(label: String, key: String?) = TextView(this).apply {
@@ -2106,7 +2110,6 @@ class MainActivity : ComponentActivity() {
         }
 
         refilter = {
-            if (dirFilter != null && allItems.none { it.dir == dirFilter }) dirFilter = null
             items.clear()
             items.addAll(if (dirFilter == null) allItems else allItems.filter { it.dir == dirFilter })
             val keys = items.map { it.uri.toString() }.toSet()
