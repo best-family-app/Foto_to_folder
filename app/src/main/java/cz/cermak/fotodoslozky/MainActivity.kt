@@ -1592,7 +1592,7 @@ class MainActivity : ComponentActivity() {
         val custom = prefs.getString(KEY_SUB, "")!!.trim()
         folderText.text = when {
             tree == null -> "📁 Složka není vybraná"
-            custom.isNotEmpty() -> "📁 $custom" + (if (prefs.getBoolean(KEY_BY_DATE, false)) " / dnešní datum" else "")
+            custom.isNotEmpty() -> "📁 $custom"
             sub.isEmpty() -> "📁 ${tree.name ?: "Vybraná složka"}"
             else -> "📁 ${tree.name} / $sub"
         }
@@ -1796,8 +1796,8 @@ class MainActivity : ComponentActivity() {
         uploadBtn.text = when {
             busy -> SyncStore.progress.value?.let { "⇪ ${it.overallPct} %" } ?: "⇪ Odesílám…"
             !serverReady -> "▦ Fotky ($n)"
-            n > 0 -> "⇪ Odeslat ($n)"
-            else -> "⇪ Odesláno"
+            n > 0 -> "▦ Fotky ($n)"
+            else -> "▦ Fotky ✓"
         }
         uploadBtn.alpha = if (n > 0 || busy) 1f else 0.6f
         uploadBtn.setTextColor(if (n > 0 && !busy) ACCENT else Color.WHITE)
@@ -1906,17 +1906,31 @@ class MainActivity : ComponentActivity() {
             setPadding(dp(4), 0, dp(4), 0)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
+        fun wide(v: TextView) = v.apply {
+            setSingleLine(true)
+            setPadding(dp(2), dp(10), dp(2), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
         val btnAll = barBtn("Vše")
-        val btnDel = barBtn("Smazat")
-        val btnSkip = barBtn("Neodesílat")
-        val btnMove = barBtn("📁")
-        val btnSendSel = barBtn("Odeslat")
+        val btnMove = wide(barBtn("📁 Přesun")).apply { setTextColor(Color.WHITE) }
+        val btnDel = wide(barBtn("Smazat")).apply { setTextColor(Color.WHITE) }
+        val btnSkip = wide(barBtn("Odeslat"))
+        val btnSendSel = wide(barBtn("⇪ Hned"))
+        // stejně jako v prohlížení: bílé „Odeslat“ = půjde na server, žluté „Neodesílat“ = zůstane v telefonu
         val selBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.VERTICAL
             setPadding(dp(16), 0, dp(8), 0)
             visibility = View.GONE
-            addView(selCount); addView(btnAll); addView(btnMove); addView(btnDel); addView(btnSkip); addView(btnSendSel)
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(selCount); addView(btnAll)
+            })
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(btnMove); addView(btnDel); addView(btnSkip); addView(btnSendSel)
+            })
         }
 
         val grid = android.widget.GridView(this).apply {
@@ -1966,6 +1980,10 @@ class MainActivity : ComponentActivity() {
             val server = target != null
             btnSkip.visibility = if (server) View.VISIBLE else View.GONE
             btnSendSel.visibility = if (server) View.VISIBLE else View.GONE
+            val sel = items.filter { it.uri.toString() in selected }
+            val allSkipped = sel.isNotEmpty() && sel.all { it.skipped }
+            btnSkip.text = if (allSkipped) "Neodesílat" else "Odeslat"
+            btnSkip.setTextColor(if (allSkipped) ACCENT else Color.WHITE)
         }
 
         fun updateMainBtn() {
@@ -2301,7 +2319,7 @@ class MainActivity : ComponentActivity() {
                     }
                     val check = TextView(this@MainActivity).apply {
                         textSize = 15f; gravity = Gravity.CENTER
-                        setTextColor(Color.BLACK)
+                        setTextColor(Color.WHITE)
                     }
                     val status = TextView(this@MainActivity).apply {
                         textSize = 13f; gravity = Gravity.CENTER
@@ -2320,14 +2338,14 @@ class MainActivity : ComponentActivity() {
                         setMargins(0, dp(4), dp(4), 0)
                     })
                     frame.addView(bar, android.widget.FrameLayout.LayoutParams(-1, dp(6), Gravity.BOTTOM))
+                    // žlutá fajfka = Neodesílat (zůstane jen v telefonu)
                     val skipTag = TextView(this@MainActivity).apply {
-                        text = "NEODESÍLAT"; textSize = 10f
+                        text = "✓"; textSize = 13f; gravity = Gravity.CENTER
                         setTypeface(null, android.graphics.Typeface.BOLD)
                         setTextColor(Color.BLACK)
-                        setBackgroundColor(ACCENT)
-                        setPadding(dp(4), dp(1), dp(4), dp(1))
+                        setBackgroundResource(R.drawable.skip_badge)
                     }
-                    frame.addView(skipTag, android.widget.FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
+                    frame.addView(skipTag, android.widget.FrameLayout.LayoutParams(dp(22), dp(22), Gravity.TOP or Gravity.START).apply {
                         setMargins(dp(4), dp(4), 0, 0)
                     })
                     h = Holder(img, badge, check, status, bar, skipTag)
