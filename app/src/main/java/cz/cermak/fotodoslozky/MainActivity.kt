@@ -112,8 +112,12 @@ class MainActivity : ComponentActivity() {
     private val palm by lazy { PalmGesture(this) }
     /** Do kdy se gesto dlaně ignoruje (odpočet + chvíle po vyfocení). */
     private var palmBlockedUntil = 0L
-    private lateinit var torchBtn: Button
-    private lateinit var settingsBtn: Button
+    private lateinit var torchBtn: TextView
+    private lateinit var settingsBtn: TextView
+    private lateinit var thumbBox: View
+    private lateinit var lastThumb: android.widget.ImageView
+    private lateinit var thumbBadge: TextView
+    private var lastThumbKey: String? = null
     private lateinit var flashBtn: TextView
     private lateinit var timerBtn: TextView
     private lateinit var ratioBtn: TextView
@@ -239,6 +243,15 @@ class MainActivity : ComponentActivity() {
         ratioBtn = findViewById(R.id.ratio)
         hdrBtn = findViewById(R.id.hdr)
         flipBtn = findViewById(R.id.flip)
+        thumbBox = findViewById(R.id.thumb_box)
+        lastThumb = findViewById(R.id.last_thumb)
+        thumbBadge = findViewById(R.id.thumb_badge)
+        // vzhled: ikony místo emoji, zaoblené plochy
+        Ui.startIcon(folderText, R.drawable.ic_folder)
+        flipBtn.background = Ui.circleIcon(this, R.drawable.ic_flip, false, 54)
+        lastThumb.background = Ui.round(this, 0x33FFFFFF, 14)
+        Ui.clipRound(lastThumb, 14)
+        Ui.quick(settingsBtn, R.drawable.ic_gear, "Nastavení", false)
         shutter = findViewById(R.id.shutter)
         modeRow = findViewById(R.id.mode_row)
         zoomRow = findViewById(R.id.zoom_row)
@@ -300,6 +313,7 @@ class MainActivity : ComponentActivity() {
         }
         flipBtn.setOnClickListener { flipCamera() }
         uploadBtn.setOnClickListener { showSyncList() }
+        thumbBox.setOnClickListener { showSyncList() }
         folderText.setOnClickListener { showSubfolderPicker() }
         SyncStore.pending.observe(this) { updateUploadBtn() }
         SyncStore.running.observe(this) { updateUploadBtn() }
@@ -394,6 +408,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshUpdatePill()
+        loadNewestThumb()
         updateFolderLabel()
         refreshPending()
         if (prefs.getBoolean(KEY_LEVEL, false)) level.start() else level.stop()
@@ -601,7 +616,7 @@ class MainActivity : ComponentActivity() {
         caps = newCaps
         val hasFlash = cam.cameraInfo.hasFlashUnit()
         if (!hasFlash) torchOn = false
-        torchBtn.visibility = if (hasFlash) View.VISIBLE else View.INVISIBLE
+        torchBtn.visibility = if (hasFlash) View.VISIBLE else View.GONE
         if (torchOn) cam.cameraControl.enableTorch(true)
         updateTorchUi()
 
@@ -752,23 +767,21 @@ class MainActivity : ComponentActivity() {
         val hasFlash = camera?.cameraInfo?.hasFlashUnit() ?: true
         val photoLike = mode == Mode.PHOTO || mode == Mode.PRO || (mode == Mode.PORTRAIT && !bokehActive)
         flashBtn.visibility = if (photoLike && hasFlash) View.VISIBLE else View.GONE
-        flashBtn.text = when (flashMode()) {
-            ImageCapture.FLASH_MODE_AUTO -> "⚡ auto"
-            ImageCapture.FLASH_MODE_ON -> "⚡ zap"
-            else -> "⚡ vyp"
+        when (flashMode()) {
+            ImageCapture.FLASH_MODE_AUTO -> Ui.quick(flashBtn, R.drawable.ic_flash, "Blesk auto", true)
+            ImageCapture.FLASH_MODE_ON -> Ui.quick(flashBtn, R.drawable.ic_flash, "Blesk zap", true)
+            else -> Ui.quick(flashBtn, R.drawable.ic_flash_off, "Blesk vyp", false)
         }
         val t = prefs.getInt(KEY_TIMER, 0)
-        timerBtn.text = if (t == 0) "⏱ vyp" else "⏱ $t s"
-        timerBtn.alpha = if (t == 0) 0.6f else 1f
-        ratioBtn.text = if (is169()) "16:9" else "4:3"
+        Ui.quick(timerBtn, R.drawable.ic_timer, if (t == 0) "Časovač" else "$t s", t > 0)
+        Ui.quick(ratioBtn, R.drawable.ic_ratio, if (is169()) "16:9" else "4:3", false)
         val hdrOn = prefs.getBoolean(KEY_HDR, false)
         hdrBtn.visibility = if (mode == Mode.PHOTO && hdrAvailable) View.VISIBLE else View.GONE
-        hdrBtn.alpha = if (hdrOn) 1f else 0.6f
-        hdrBtn.setTextColor(if (hdrOn) ACCENT else Color.WHITE)
+        Ui.quick(hdrBtn, R.drawable.ic_hdr, "HDR", hdrOn)
         val gridOn = prefs.getBoolean(KEY_GRID, false)
         grid.visibility = if (gridOn) View.VISIBLE else View.GONE
         grid.ratio = if (is169()) 16f / 9f else 4f / 3f
-        flipBtn.text = if (prefs.getBoolean(KEY_FRONT, false)) "Přední" else "Zadní"
+        flipBtn.contentDescription = if (prefs.getBoolean(KEY_FRONT, false)) "Přepnout na zadní kameru" else "Přepnout na přední kameru"
     }
 
     /** Přední ↔ zadní kamera (tlačítko nahoře nebo švihnutí do strany). */
@@ -784,8 +797,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun updateTorchUi() {
-        torchBtn.alpha = if (torchOn) 1f else 0.6f
-        torchBtn.setTextColor(if (torchOn) ACCENT else Color.WHITE)
+        Ui.quick(torchBtn, R.drawable.ic_torch, "Svítilna", torchOn)
     }
 
     // ---------- spoušť: klepnutí, podržení, samospoušť ----------
@@ -1591,10 +1603,10 @@ class MainActivity : ComponentActivity() {
         val sub = subName()
         val custom = prefs.getString(KEY_SUB, "")!!.trim()
         folderText.text = when {
-            tree == null -> "📁 Složka není vybraná"
-            custom.isNotEmpty() -> "📁 $custom"
-            sub.isEmpty() -> "📁 ${tree.name ?: "Vybraná složka"}"
-            else -> "📁 ${tree.name} / $sub"
+            tree == null -> "Složka není vybraná"
+            custom.isNotEmpty() -> custom
+            sub.isEmpty() -> tree.name ?: "Vybraná složka"
+            else -> "${tree.name} / $sub"
         }
         serverReady = ServerSettings.active(this)?.isValid == true
         updateUploadBtn()
@@ -1690,7 +1702,7 @@ class MainActivity : ComponentActivity() {
                 val recent = recentSubs().filter { it.safe() in existing }.map { it.safe() }
                 val names = (recent + existing.sortedBy { it.lowercase() }).distinct()
                 val labels = mutableListOf("➕ Nová podsložka…", "Hlavní složka (${treeDir()?.name ?: "složka"})")
-                names.forEach { labels += "📁 $it" }
+                names.forEach { labels += it }
                 AlertDialog.Builder(this)
                     .setTitle(if (count == 1) "Přesunout do" else "Přesunout $count souborů do")
                     .setItems(labels.toTypedArray()) { _, i ->
@@ -1794,11 +1806,15 @@ class MainActivity : ComponentActivity() {
         // vždy vidět: bez serveru slouží k prohlížení a mazání fotek ve složce
         uploadBtn.visibility = View.VISIBLE
         uploadBtn.text = when {
-            busy -> SyncStore.progress.value?.let { "⇪ ${it.overallPct} %" } ?: "⇪ Odesílám…"
-            !serverReady -> "▦ Fotky ($n)"
-            n > 0 -> "▦ Fotky ($n)"
-            else -> "▦ Fotky ✓"
+            busy -> SyncStore.progress.value?.let { "${it.overallPct} %" } ?: "Odesílám…"
+            !serverReady -> "Fotky ($n)"
+            n > 0 -> "$n k odeslání"
+            else -> "Odesláno"
         }
+        Ui.startIcon(uploadBtn, if (serverReady) R.drawable.ic_cloud else R.drawable.ic_photo,
+            if (n > 0 && serverReady) ACCENT else Color.WHITE)
+        thumbBadge.text = n.toString()
+        thumbBadge.visibility = if (n > 0 && serverReady) View.VISIBLE else View.GONE
         uploadBtn.alpha = if (n > 0 || busy) 1f else 0.6f
         uploadBtn.setTextColor(if (n > 0 && !busy) ACCENT else Color.WHITE)
     }
@@ -1835,6 +1851,26 @@ class MainActivity : ComponentActivity() {
     @Suppress("UNUSED_PARAMETER")
     private fun queueUpload(file: DocumentFile, fallbackName: String, remoteDir: String) {
         refreshPending()
+        showLastThumb(file.uri, fallbackName.endsWith(".mp4"))
+    }
+
+    /** Miniatura poslední fotky / videa vlevo od spouště. */
+    private fun showLastThumb(uri: Uri, isVideo: Boolean) {
+        lastThumbKey = uri.toString()
+        val px = dp(108)
+        thumbExecutor.execute {
+            val b = runCatching { MediaLoader.loadThumb(this, uri, isVideo, px) }.getOrNull()
+            runOnUiThread { if (b != null && lastThumbKey == uri.toString()) lastThumb.setImageBitmap(b) }
+        }
+    }
+
+    /** Při startu: miniatura nejnovějšího souboru ve složce. */
+    private fun loadNewestThumb() {
+        if (lastThumbKey != null) return
+        ioExecutor.execute {
+            val newest = runCatching { SyncStore.scan(this, SyncStore.LOCAL).firstOrNull() }.getOrNull() ?: return@execute
+            runOnUiThread { if (lastThumbKey == null) showLastThumb(newest.uri, newest.isVideo) }
+        }
     }
 
     private fun fmtSize(b: Long): String = when {
@@ -1885,6 +1921,9 @@ class MainActivity : ComponentActivity() {
             textSize = 12f
             alpha = 0.7f
             text = "Ťuknutí = prohlédnout · podržení = vybrat více"
+            // nápověda jen při prvních třech otevřeních
+            val n = prefs.getInt(KEY_HINT_COUNT, 0)
+            if (n >= 3) visibility = View.GONE else prefs.edit().putInt(KEY_HINT_COUNT, n + 1).apply()
         }
         val progress = TextView(this).apply {
             setPadding(dp(24), 0, dp(24), dp(4))
@@ -1914,10 +1953,10 @@ class MainActivity : ComponentActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val btnAll = barBtn("Vše")
-        val btnMove = wide(barBtn("📁 Přesun")).apply { setTextColor(Color.WHITE) }
-        val btnDel = wide(barBtn("Smazat")).apply { setTextColor(Color.WHITE) }
-        val btnSkip = wide(barBtn("☐ Neodesílat"))
-        val btnSendSel = wide(barBtn("⇪ Odeslat hned"))
+        val btnMove = wide(barBtn("")).apply { Ui.barButton(this, R.drawable.ic_move, "Přesun") }
+        val btnDel = wide(barBtn("")).apply { Ui.barButton(this, R.drawable.ic_trash, "Smazat") }
+        val btnSkip = wide(barBtn("")).apply { Ui.barButton(this, R.drawable.ic_cloud_off, "Neodesílat") }
+        val btnSendSel = wide(barBtn("")).apply { Ui.barButton(this, R.drawable.ic_cloud, "Odeslat", ACCENT) }
         // stejně jako v prohlížení: bílé „Odeslat“ = půjde na server, žluté „Neodesílat“ = zůstane v telefonu
         val selBar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1931,6 +1970,8 @@ class MainActivity : ComponentActivity() {
             addView(LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                background = Ui.round(this@MainActivity, Ui.SURFACE2, 20)
+                setPadding(dp(4), dp(2), dp(4), dp(2))
                 addView(btnMove); addView(btnDel); addView(btnSkip); addView(btnSendSel)
             })
         }
@@ -1978,17 +2019,17 @@ class MainActivity : ComponentActivity() {
         fun updateSelBar() {
             if (selected.isEmpty()) selecting = false
             selBar.visibility = if (selecting) View.VISIBLE else View.GONE
-            hint.visibility = if (selecting) View.GONE else View.VISIBLE
+            if (selecting) hint.visibility = View.GONE
             selCount.text = "Vybráno: ${selected.size}"
-            btnAll.text = if (selected.size == items.size && items.isNotEmpty()) "Nic" else "Vše"
+            btnAll.text = if (selected.size == items.size && items.isNotEmpty()) "Zrušit výběr" else "Vybrat vše"
             val server = target != null
             btnSkip.visibility = if (server && !showSent) View.VISIBLE else View.GONE
             btnSendSel.visibility = if (server) View.VISIBLE else View.GONE
-            btnSendSel.text = if (showSent) "⇪ Odeslat znovu" else "⇪ Odeslat hned"
+            Ui.barButton(btnSendSel, R.drawable.ic_cloud, if (showSent) "Odeslat znovu" else "Odeslat", ACCENT)
             val sel = items.filter { it.uri.toString() in selected }
             val allSkipped = sel.isNotEmpty() && sel.all { it.skipped }
-            btnSkip.text = if (allSkipped) "☑ Neodesílat" else "☐ Neodesílat"
-            btnSkip.setTextColor(if (allSkipped) ACCENT else Color.WHITE)
+            // žlutá = vybrané jsou označené Neodesílat
+            Ui.barButton(btnSkip, R.drawable.ic_cloud_off, "Neodesílat", if (allSkipped) ACCENT else Color.WHITE)
         }
 
         fun updateMainBtn() {
@@ -1996,7 +2037,7 @@ class MainActivity : ComponentActivity() {
             b.text = when {
                 target == null -> "Nastavit server…"
                 SyncStore.running.value == true -> "Zastavit odesílání"
-                showSent -> "🔍 Zkontrolovat server"
+                showSent -> "Zkontrolovat server"
                 dirFilter != null -> "Odeslat složku"
                 else -> "Odeslat vše"
             }
@@ -2008,19 +2049,25 @@ class MainActivity : ComponentActivity() {
         fun tab(t: String) = TextView(this).apply {
             text = t; textSize = 14f; gravity = Gravity.CENTER
             setPadding(dp(14), dp(7), dp(14), dp(7))
-            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) }
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         }
         val tabTodo = tab("K odeslání")
         val tabSent = tab("Odeslané")
         val tabRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(16), dp(4), dp(10), dp(6))
+            background = Ui.round(this@MainActivity, Ui.SURFACE2, 20)
+            setPadding(dp(3), dp(3), dp(3), dp(3))
             addView(tabTodo); addView(tabSent)
+        }
+        val tabWrap = android.widget.FrameLayout(this).apply {
+            setPadding(dp(16), dp(4), dp(16), dp(8))
+            addView(tabRow)
         }
         fun styleTabs() {
             for ((v, on) in listOf(tabTodo to !showSent, tabSent to showSent)) {
-                v.setTextColor(if (on) Color.BLACK else Color.WHITE)
-                v.setBackgroundResource(if (on) R.drawable.chip_on else R.drawable.pill)
+                v.setTextColor(if (on) Color.BLACK else Ui.TEXT2)
+                v.setTypeface(null, if (on) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+                v.background = if (on) Ui.round(this@MainActivity, ACCENT, 17) else null
             }
         }
         styleTabs()
@@ -2047,7 +2094,7 @@ class MainActivity : ComponentActivity() {
             }
             if (groups.size > 1) chipRow.addView(chip("Vše (${allItems.size})", null))
             for ((dir, list) in groups) {
-                val c = chip("📁 ${dir.ifEmpty { "hlavní složka" }} (${list.size})", dir)
+                val c = chip("${dir.ifEmpty { "hlavní složka" }} (${list.size})", dir)
                 if (groups.size == 1) {
                     // jediná složka: jen informace, zvýrazněná
                     c.setTextColor(Color.BLACK)
@@ -2226,11 +2273,11 @@ class MainActivity : ComponentActivity() {
                 setPadding(dp(4), dp(14), dp(4), dp(14))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
-            val vDel = vBtn("Smazat")
-            val vMove = vBtn("📁 Přesun")
-            val vSkip = vBtn("☐ Neodesílat")
-            val vSend = vBtn(if (showSent) "⇪ Odeslat znovu" else "⇪ Odeslat hned").apply { setTextColor(ACCENT) }
-            val vClose = vBtn("Zavřít")
+            val vDel = vBtn("").apply { Ui.barButton(this, R.drawable.ic_trash, "Smazat") }
+            val vMove = vBtn("").apply { Ui.barButton(this, R.drawable.ic_move, "Přesun") }
+            val vSkip = vBtn("").apply { Ui.barButton(this, R.drawable.ic_cloud_off, "Neodesílat") }
+            val vSend = vBtn("").apply { Ui.barButton(this, R.drawable.ic_cloud, if (showSent) "Odeslat znovu" else "Odeslat hned", ACCENT) }
+            val vClose = vBtn("").apply { Ui.barButton(this, R.drawable.ic_close, "Zavřít") }
             val bottom = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 setBackgroundResource(R.drawable.bottom_shade)
@@ -2291,12 +2338,12 @@ class MainActivity : ComponentActivity() {
                 val key = it.uri.toString()
                 curKey = key
                 title.text = "${idx + 1} / ${items.size}   ${if (it.isVideo) "▶ " else ""}${it.name}\n" +
-                    listOf("📁 " + it.dir.ifEmpty { "hlavní složka" }, fmtSize(it.size)).joinToString(" · ") +
+                    listOf(it.dir.ifEmpty { "hlavní složka" }, fmtSize(it.size)).joinToString(" · ") +
                     (if (key in sending) " · čeká na odeslání" else "")
                 vSkipTag.visibility = if (it.skipped) View.VISIBLE else View.GONE
                 // přepínač: bílé „Odeslat“ = půjde na server, žluté „Neodesílat“ = zůstane jen v telefonu
-                vSkip.text = if (it.skipped) "☑ Neodesílat" else "☐ Neodesílat"
-                vSkip.setTextColor(if (it.skipped) ACCENT else Color.WHITE)
+                // žlutá = označeno Neodesílat
+                Ui.barButton(vSkip, R.drawable.ic_cloud_off, "Neodesílat", if (it.skipped) ACCENT else Color.WHITE)
                 play.visibility = if (it.isVideo) View.VISIBLE else View.GONE
                 val ready = full.get(key)
                 if (ready != null) {
@@ -2384,7 +2431,10 @@ class MainActivity : ComponentActivity() {
                 val cellView: View
                 val h: Holder
                 if (convertView == null) {
-                    val frame = SquareFrame(this@MainActivity).apply { setBackgroundColor(0xFF333333.toInt()) }
+                    val frame = SquareFrame(this@MainActivity).apply {
+                        setBackgroundColor(0xFF333333.toInt())
+                        Ui.clipRound(this, 12)
+                    }
                     val img = android.widget.ImageView(this@MainActivity).apply {
                         scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
                     }
@@ -2568,10 +2618,12 @@ class MainActivity : ComponentActivity() {
         box.addView(overallBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(10)).apply {
             marginStart = dp(24); marginEnd = dp(24); bottomMargin = dp(6)
         })
-        if (target != null) box.addView(tabRow)
+        if (target != null) box.addView(tabWrap)
         box.addView(chipScroll)
         box.addView(selBar)
-        box.addView(grid, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(440)))
+        // mřížka využije většinu výšky okna
+        val gridH = (resources.displayMetrics.heightPixels * 0.55f).toInt().coerceAtLeast(dp(300))
+        box.addView(grid, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, gridH))
 
         val obsChanged = androidx.lifecycle.Observer<Int> { reload() }
         lateinit var obsRunning: androidx.lifecycle.Observer<Boolean>
@@ -2597,7 +2649,7 @@ class MainActivity : ComponentActivity() {
         }
 
         val dlg = AlertDialog.Builder(this)
-            .setTitle(if (target == null) "Fotky ve složce" else "K odeslání na server")
+            .setTitle("Fotky")
             .setView(box)
             .setPositiveButton(if (target == null) "Nastavit server…" else "Odeslat vše", null)
             .setNegativeButton("Zavřít", null)
@@ -2610,6 +2662,7 @@ class MainActivity : ComponentActivity() {
             }
 
         val mainBtn = dlg.getButton(AlertDialog.BUTTON_POSITIVE)
+        Ui.filled(mainBtn)
         mainBtnRef = mainBtn
         mainBtn.setOnClickListener {
             if (target == null) {
@@ -2666,7 +2719,6 @@ class MainActivity : ComponentActivity() {
             selecting = false
             dirFilter = null
             styleTabs()
-            dlg.setTitle(if (sent) "Odeslané na server" else "K odeslání na server")
             header.text = "Načítám…"
             reload()
         }
@@ -2776,42 +2828,38 @@ class MainActivity : ComponentActivity() {
         if (recording != null) return
         val list = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(4), 0, dp(8))
+            setPadding(dp(14), dp(4), dp(14), dp(8))
         }
-        lateinit var refresh: () -> Unit
-        fun row(title: String, summary: () -> String, open: () -> Unit) {
-            val sum = TextView(this).apply { textSize = 13f; alpha = 0.75f }
-            list.addView(LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(24), dp(12), dp(24), dp(12))
-                isClickable = true
-                isFocusable = true
-                setBackgroundResource(android.R.drawable.list_selector_background)
-                addView(TextView(this@MainActivity).apply {
-                    text = title; textSize = 17f
-                    setTypeface(null, android.graphics.Typeface.BOLD)
-                })
-                addView(sum)
-                tag = summary
-                setOnClickListener { open() }
-            })
+        val sums = mutableListOf<Pair<TextView, () -> String>>()
+        fun row(icon: Int, title: String, summary: () -> String, open: () -> Unit) {
+            val (r, sum) = Ui.card(this, icon, title, null)
             sum.text = summary()
+            sums += sum to summary
+            r.setOnClickListener { open() }
+            list.addView(r)
         }
-        refresh = {
-            for (i in 0 until list.childCount) {
-                val r = list.getChildAt(i) as LinearLayout
-                @Suppress("UNCHECKED_CAST")
-                val f = (r.tag as? (() -> String)) ?: continue
-                (r.getChildAt(1) as TextView).text = f()
+        fun switchRow(icon: Int, title: String, key: String, onChange: (Boolean) -> Unit) {
+            val sw = android.widget.Switch(this).apply { isChecked = prefs.getBoolean(key, false) }
+            val (r, sum) = Ui.card(this, icon, title, sw)
+            sum.visibility = View.GONE
+            sw.setOnCheckedChangeListener { _, on ->
+                prefs.edit().putBoolean(key, on).apply()
+                onChange(on)
             }
+            r.setOnClickListener { sw.toggle() }
+            list.addView(r)
         }
-        row("Ukládání", ::summaryStorage) { showStorageSettings(refresh) }
-        row("Servery", ::summaryServers) { showServerSettings() }
-        row("Fotky", ::summaryPhoto) { showPhotoSettings(refresh) }
-        row("Video", ::summaryVideo) { showVideoSettings(refresh) }
-        row("Ovládání", ::summaryControls) { showControlSettings(refresh) }
-        row("Zobrazení", ::summaryDisplay) { showDisplaySettings(refresh) }
-        row("O aplikaci", { "Foto do složky ${versionName()}" }) { showAbout() }
+        val refresh: () -> Unit = { sums.forEach { (tv, f) -> tv.text = f() } }
+        row(R.drawable.ic_folder, "Ukládání", ::summaryStorage) { showStorageSettings(refresh) }
+        row(R.drawable.ic_server, "Servery", ::summaryServers) { showServerSettings() }
+        row(R.drawable.ic_photo, "Fotky", ::summaryPhoto) { showPhotoSettings(refresh) }
+        row(R.drawable.ic_video, "Video", ::summaryVideo) { showVideoSettings(refresh) }
+        row(R.drawable.ic_hand, "Ovládání", ::summaryControls) { showControlSettings(refresh) }
+        list.addView(Ui.section(this, "Rychlé volby"))
+        switchRow(R.drawable.ic_grid, "Mřížka", KEY_GRID) { updateTopBar() }
+        switchRow(R.drawable.ic_level, "Vodováha", KEY_LEVEL) { on -> if (on) level.start() else level.stop() }
+        list.addView(Ui.section(this, "Aplikace"))
+        row(R.drawable.ic_info, "O aplikaci", { "Foto do složky ${versionName()} · aktualizace" }) { showAbout() }
 
         val dlg = AlertDialog.Builder(this)
             .setTitle("Nastavení")
@@ -2874,7 +2922,7 @@ class MainActivity : ComponentActivity() {
         box.addView(sLabel("Podsložka"))
         box.addView(sub)
         box.addView(byDate)
-        box.addView(sNote("Stejná struktura podsložek se vytvoří i na serveru. Podsložku rychle přepneš ťuknutím na 📁 nahoře na hlavní obrazovce."))
+        box.addView(sNote("Na server se fotky posílají bez složek podle data (lze změnit u serveru). Podsložku rychle přepneš ťuknutím na název složky nahoře."))
         val subInName = sCheck("Přidat podsložku na začátek názvu souboru (např. Zakázka_1234_foto_…)", prefs.getBoolean(KEY_SUB_IN_NAME, false))
         box.addView(subInName)
         box.addView(sLabel("Začátek názvu fotek"))
@@ -2903,12 +2951,13 @@ class MainActivity : ComponentActivity() {
             listOf("100 % (nejlepší, největší soubory)", "95 %", "90 %", "85 %", "75 % (nejmenší soubory)"),
             jpegValues.indexOf(prefs.getInt(KEY_JPEG, 95)).let { if (it < 0) 1 else it }
         )
-        val fast = sCheck("Rychlé focení (vypnuto = vyšší kvalita, pomalejší)", prefs.getBoolean(KEY_FAST, true))
+        val fast = sSpinner(listOf("Rychlost (kratší prodleva)", "Kvalita (pomalejší)"), if (prefs.getBoolean(KEY_FAST, true)) 0 else 1)
         val blur = sSpinner(listOf("Slabé", "Mírné", "Střední", "Silné", "Velmi silné"), prefs.getInt(KEY_BLUR, 3) - 1)
         box.addView(sLabel("Rozlišení"))
         box.addView(photoRes)
         box.addView(sLabel("Kvalita JPEG"))
         box.addView(jpeg)
+        box.addView(sLabel("Priorita focení"))
         box.addView(fast)
         if (bokehAvailable) {
             box.addView(sLabel("Portrét"))
@@ -2921,7 +2970,7 @@ class MainActivity : ComponentActivity() {
             prefs.edit()
                 .putInt(KEY_PHOTO_RES, photoRes.selectedItemPosition)
                 .putInt(KEY_JPEG, jpegValues[jpeg.selectedItemPosition])
-                .putBoolean(KEY_FAST, fast.isChecked)
+                .putBoolean(KEY_FAST, fast.selectedItemPosition == 0)
                 .putInt(KEY_BLUR, blur.selectedItemPosition + 1)
                 .apply()
         }
@@ -2947,7 +2996,7 @@ class MainActivity : ComponentActivity() {
         box.addView(fps)
         box.addView(stab)
         box.addView(audio)
-        box.addView(sLabel("Rychlost plynulého zoomu"))
+        box.addView(sLabel("Rychlost přechodu na předvolbu zoomu (video)"))
         box.addView(zoomSpeed)
         val save: () -> Unit = {
             prefs.edit()
@@ -2970,15 +3019,18 @@ class MainActivity : ComponentActivity() {
         val palmCb = sCheck("Focení dlaní ✋", prefs.getBoolean(KEY_PALM, false))
         val leverSp = sSpinner(listOf("Páčka (rychlost podle výchylky)", "Posuvník (přesná hodnota)"),
             if (prefs.getBoolean(KEY_ZOOM_LEVER, true)) 0 else 1)
+        box.addView(Ui.section(this, "Spoušť"))
         box.addView(sLabel("Podržení spouště (FOTO, PRO)"))
         box.addView(hold)
         box.addView(vib)
-        box.addView(palmCb)
+        box.addView(sNote("Tlačítka hlasitosti fungují jako spoušť. Časovač (samospoušť) se zapíná ikonou nahoře."))
+        box.addView(Ui.section(this, "Zoom"))
         box.addView(sLabel("Podržení tlačítka zoomu ve FOTO a PRO (ve VIDEU vždy páčka)"))
         box.addView(leverSp)
-        box.addView(sNote("Ukaž do kamery otevřenou dlaň → vyfotí se za 2 s (nebo za čas samospouště ⏱). " +
+        box.addView(Ui.section(this, "Gesto"))
+        box.addView(palmCb)
+        box.addView(sNote("Ukaž do kamery otevřenou dlaň → vyfotí se za 2 s (nebo za čas časovače). " +
             "Funguje ve FOTO, PRO a softwarovém PORTRÉTU, ne ve VIDEU, v NOCI a s HDR. Mírně víc zatěžuje baterii."))
-        box.addView(sNote("Tlačítka hlasitosti fungují jako spoušť. Samospoušť se zapíná ikonou ⏱ nahoře."))
         val save: () -> Unit = {
             prefs.edit()
                 .putInt(KEY_HOLD, hold.selectedItemPosition)
@@ -3398,11 +3450,20 @@ class MainActivity : ComponentActivity() {
         }
         val wifi = CheckBox(this).apply { text = "Odesílat jen přes Wi-Fi"; isChecked = cfg.wifiOnly }
         val del = CheckBox(this).apply { text = "Po odeslání smazat z telefonu"; isChecked = cfg.deleteAfter }
+        del.setOnCheckedChangeListener { cb, on ->
+            if (on && !cfg.deleteAfter) AlertDialog.Builder(this)
+                .setTitle("Mazat po odeslání?")
+                .setMessage("Fotky a videa se po úspěšném odeslání smažou z telefonu. Smazání nejde vrátit.")
+                .setPositiveButton("Zapnout", null)
+                .setNegativeButton("Nemazat") { _, _ -> cb.isChecked = false }
+                .setOnCancelListener { cb.isChecked = false }
+                .show()
+        }
         val keepDates = CheckBox(this).apply {
             text = "Na serveru ponechat složky podle data"; isChecked = cfg.keepDateDirs
         }
         val note = TextView(this).apply {
-            text = "Fotky a videa se ukládají do složky v telefonu. Na server je odešle až tlačítko ⇪ Odeslat nahoře – nic se neodesílá samo."
+            text = "Fotky a videa se ukládají do složky v telefonu. Na server je odešleš v galerii (miniatura vlevo dole nebo „k odeslání“ nahoře) – nic se neodesílá samo."
             setPadding(0, pad, 0, 0); textSize = 13f
         }
 
@@ -3554,6 +3615,7 @@ class MainActivity : ComponentActivity() {
         const val KEY_TIMER = "timer"
         const val KEY_PALM = "palmGesture"
         const val KEY_ZOOM_LEVER = "zoomLever"
+        const val KEY_HINT_COUNT = "galleryHintCount"
         val DATE_DIR = Regex("\\d{4}-\\d{2}-\\d{2}")
         const val KEY_HDR = "hdr"
         const val KEY_LEVEL = "level"
