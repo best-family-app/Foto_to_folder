@@ -2559,6 +2559,29 @@ class MainActivity : ComponentActivity() {
         if (!ok) runCatching { startActivity(Intent(android.provider.Settings.ACTION_SETTINGS)) }
     }
 
+    private fun updateApkFile() = java.io.File(java.io.File(cacheDir, "update"), "FotoDoSlozky.apk")
+
+    /** Verze už staženého instalačního souboru (-1 = není nebo je neúplný / poškozený). */
+    private fun downloadedApkVersion(): Long {
+        val f = updateApkFile()
+        if (!f.exists()) return -1L
+        val pi = runCatching { packageManager.getPackageArchiveInfo(f.path, 0) }.getOrNull() ?: return -1L
+        return if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()
+    }
+
+    /** Předá instalační soubor instalátoru Androidu. */
+    private fun launchInstall(f: java.io.File): String? = try {
+        val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.files", f)
+        startActivity(
+            Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        null
+    } catch (e: Exception) {
+        e.message ?: e.javaClass.simpleName
+    }
+
     /** O aplikaci: verze a aktualizace z GitHubu (stažení APK a systémová instalace). */
     private fun showAbout() {
         val box = LinearLayout(this).apply {
@@ -2600,7 +2623,8 @@ class MainActivity : ComponentActivity() {
                             status.text = "K dispozici je verze ${u.name}."
                             notes.text = u.notes
                             notes.visibility = if (u.notes.isNotEmpty()) View.VISIBLE else View.GONE
-                            updateBtn.text = "Aktualizovat na ${u.name}"
+                            updateBtn.text = if (downloadedApkVersion() == u.code) "Nainstalovat ${u.name} (už staženo)"
+                            else "Aktualizovat na ${u.name}"
                             updateBtn.visibility = View.VISIBLE
                         } else {
                             status.text = "Máš nejnovější verzi (${versionName()})."
@@ -2629,6 +2653,12 @@ class MainActivity : ComponentActivity() {
                     .show()
                 return@setOnClickListener
             }
+            if (downloadedApkVersion() == u.code) {
+                // instalační soubor zůstal z minula (např. instalaci zastavilo Automatické blokování)
+                status.text = "Soubor je už stažený – potvrď instalaci v okně Androidu."
+                launchInstall(updateApkFile())?.let { err -> status.text = "✘ Instalaci nejde spustit: $err" }
+                return@setOnClickListener
+            }
             updateBtn.isEnabled = false
             checkBtn.isEnabled = false
             bar.progress = 0
@@ -2637,14 +2667,16 @@ class MainActivity : ComponentActivity() {
             Thread {
                 try {
                     val dir = java.io.File(cacheDir, "update").apply { mkdirs() }
-                    val f = java.io.File(dir, "FotoDoSlozky.apk")
+                    val f = updateApkFile()
+                    // stahovat do dočasného souboru, aby po přerušení nezůstal neúplný instalační soubor
+                    val part = java.io.File(dir, "FotoDoSlozky.apk.part")
                     val c = httpGet(UPDATE_APK_URL)
                     try {
                         val total = c.contentLengthLong
                         var read = 0L
                         var lastPct = -1
                         c.inputStream.use { inp ->
-                            f.outputStream().use { out ->
+                            part.outputStream().use { out ->
                                 val buf = ByteArray(64 * 1024)
                                 while (true) {
                                     val n = inp.read(buf)
@@ -2665,20 +2697,14 @@ class MainActivity : ComponentActivity() {
                     } finally {
                         c.disconnect()
                     }
+                    if (f.exists()) f.delete()
+                    if (!part.renameTo(f)) throw java.io.IOException("soubor nejde uložit")
                     runOnUiThread {
-                        status.text = "Staženo. Potvrď instalaci v okně Androidu."
+                        status.text = "Staženo. Potvrď instalaci v okně Androidu. Když instalaci zastaví Automatické blokování, vypni ho a ťukni znovu – už se nebude stahovat."
                         updateBtn.isEnabled = true
                         checkBtn.isEnabled = true
-                        val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.files", f)
-                        try {
-                            startActivity(
-                                Intent(Intent.ACTION_VIEW)
-                                    .setDataAndType(uri, "application/vnd.android.package-archive")
-                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                            )
-                        } catch (e: Exception) {
-                            status.text = "✘ Instalaci nejde spustit: ${e.message}"
-                        }
+                        updateBtn.text = "Nainstalovat ${u.name} (už staženo)"
+                        launchInstall(f)?.let { err -> status.text = "✘ Instalaci nejde spustit: $err" }
                     }
                 } catch (e: Exception) {
                     runOnUiThread {
