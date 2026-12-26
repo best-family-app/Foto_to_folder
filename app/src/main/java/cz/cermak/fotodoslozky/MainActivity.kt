@@ -282,6 +282,7 @@ class MainActivity : ComponentActivity() {
         }
         flipBtn.setOnClickListener { flipCamera() }
         uploadBtn.setOnClickListener { showSyncList() }
+        folderText.setOnClickListener { showSubfolderPicker() }
         SyncStore.pending.observe(this) { updateUploadBtn() }
         SyncStore.running.observe(this) { updateUploadBtn() }
         SyncStore.progress.observe(this) { updateUploadBtn() }
@@ -1353,8 +1354,13 @@ class MainActivity : ComponentActivity() {
 
     // ---------- soubory ----------
 
-    private fun fileName(d: Date, prefix: String): String =
-        prefix.safe() + "_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(d)
+    private fun fileName(d: Date, prefix: String): String {
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(d)
+        // volitelně podsložka (zakázka) na začátku názvu – původ pozná i po přesunutí souboru
+        val sub = prefs.getString(KEY_SUB, "")!!.trim().safe().replace(Regex("\\s+"), "_")
+        return if (prefs.getBoolean(KEY_SUB_IN_NAME, false) && sub.isNotEmpty())
+            "${sub}_${prefix.safe()}_$stamp" else "${prefix.safe()}_$stamp"
+    }
 
     private fun subName(): String {
         val custom = prefs.getString(KEY_SUB, "")!!.trim().safe()
@@ -1393,13 +1399,80 @@ class MainActivity : ComponentActivity() {
     private fun updateFolderLabel() {
         val tree = treeDir()
         val sub = subName()
+        val custom = prefs.getString(KEY_SUB, "")!!.trim()
         folderText.text = when {
-            tree == null -> "Složka není vybraná"
-            sub.isEmpty() -> tree.name ?: "Vybraná složka"
-            else -> "${tree.name} / $sub"
+            tree == null -> "📁 Složka není vybraná"
+            custom.isNotEmpty() -> "📁 $custom" + (if (prefs.getBoolean(KEY_BY_DATE, false)) " / dnešní datum" else "")
+            sub.isEmpty() -> "📁 ${tree.name ?: "Vybraná složka"}"
+            else -> "📁 ${tree.name} / $sub"
         }
         serverReady = ServerSettings.active(this)?.isValid == true
         updateUploadBtn()
+    }
+
+    private fun recentSubs(): List<String> =
+        (prefs.getString(KEY_RECENT_SUBS, "") ?: "").split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+
+    /** Nastaví podsložku (zakázku) a zapíše ji mezi naposledy použité (max. 10). */
+    private fun setSub(sub: String) {
+        val v = sub.trim()
+        val recent = (listOf(v) + recentSubs()).filter { it.isNotEmpty() }.distinct().take(10)
+        prefs.edit()
+            .putString(KEY_SUB, v)
+            .putString(KEY_RECENT_SUBS, recent.joinToString("\n"))
+            .apply()
+        subDirCache.clear()
+        updateFolderLabel()
+        lastText.text = if (v.isEmpty()) "Ukládám přímo do složky ${treeDir()?.name ?: ""}" else "Ukládám do podsložky: $v"
+    }
+
+    /** Rychlý výběr podsložky z hlavní obrazovky (naposledy použité + existující ve složce + nová). */
+    private fun showSubfolderPicker() {
+        if (recording != null) return
+        val current = prefs.getString(KEY_SUB, "")!!.trim()
+        ioExecutor.execute {
+            // existující podsložky ve složce (bez složek podle data)
+            val existing = runCatching {
+                treeDir()?.listFiles()?.filter { it.isDirectory && !(it.name ?: "").startsWith(".") }
+                    ?.mapNotNull { it.name }
+                    ?.filter { !Regex("\\d{4}-\\d{2}-\\d{2}").matches(it) }
+                    ?: emptyList()
+            }.getOrDefault(emptyList())
+            runOnUiThread {
+                val names = (recentSubs() + existing.sortedBy { it.lowercase() }).distinct()
+                val labels = mutableListOf("➕ Nová podsložka…", (if (current.isEmpty()) "● " else "○ ") + "Bez podsložky (přímo do ${treeDir()?.name ?: "složky"})")
+                names.forEach { labels += (if (it == current) "● " else "○ ") + it }
+                AlertDialog.Builder(this)
+                    .setTitle("Kam ukládat")
+                    .setItems(labels.toTypedArray()) { _, i ->
+                        when (i) {
+                            0 -> {
+                                val input = EditText(this).apply {
+                                    hint = "např. Zakázka 1234"
+                                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                                    setSingleLine(true)
+                                }
+                                AlertDialog.Builder(this)
+                                    .setTitle("Nová podsložka")
+                                    .setView(LinearLayout(this).apply {
+                                        setPadding(dp(20), dp(8), dp(20), 0)
+                                        addView(input, LinearLayout.LayoutParams(-1, -2))
+                                    })
+                                    .setPositiveButton("Použít") { _, _ ->
+                                        val v = input.text.toString().trim()
+                                        if (v.isNotEmpty()) setSub(v)
+                                    }
+                                    .setNegativeButton("Zrušit", null)
+                                    .show()
+                            }
+                            1 -> setSub("")
+                            else -> setSub(names[i - 2])
+                        }
+                    }
+                    .setNegativeButton("Zavřít", null)
+                    .show()
+            }
+        }
     }
 
     private fun updateUploadBtn() {
@@ -1467,7 +1540,19 @@ class MainActivity : ComponentActivity() {
         var target: ServerCfg? = ServerSettings.active(this)?.takeIf { it.isValid } ?: profiles.firstOrNull()
         fun listId() = target?.id ?: SyncStore.LOCAL
 
-        val items = mutableListOf<SyncStore.Item>()
+        val items = mutableListOf<SyncStore.Item>()       // zobrazené (podle filtru podsložky)
+        val allItems = mutableListOf<SyncStore.Item>()    // vše ve složce
+        var dirFilter: String? = null                     // null = všechny podsložky
+        var mainBtnRef: Button? = null
+        val chipRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(16), dp(2), dp(16), dp(6))
+        }
+        val chipScroll = android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(chipRow)
+            visibility = View.GONE
+        }
         val selected = linkedSetOf<String>()
         var selecting = false
         val sending = mutableSetOf<String>()
@@ -1510,7 +1595,7 @@ class MainActivity : ComponentActivity() {
         }
         val btnAll = barBtn("Vše")
         val btnDel = barBtn("Smazat")
-        val btnSkip = barBtn("Nechat")
+        val btnSkip = barBtn("Neodesílat")
         val btnSendSel = barBtn("Odeslat")
         val selBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1534,7 +1619,8 @@ class MainActivity : ComponentActivity() {
             val badge: TextView,
             val check: TextView,
             val status: TextView,
-            val bar: android.widget.ProgressBar
+            val bar: android.widget.ProgressBar,
+            val skipTag: TextView
         ) { var key: String = "" }
 
         lateinit var adapter: android.widget.BaseAdapter
@@ -1546,8 +1632,14 @@ class MainActivity : ComponentActivity() {
                 items.isEmpty() && t == null -> "Ve složce nejsou žádné fotky ani videa."
                 items.isEmpty() -> "Vše je odesláno na ${t!!.title}. 👍"
                 t == null -> "Ve složce: ${items.size} (${fmtSize(total)}) · server není nastavený"
-                else -> "Neodesláno na ${t.title}: ${items.size} (${fmtSize(total)})" +
-                    (if (SyncStore.running.value == true) " · odesílám…" else "")
+                else -> {
+                    val toSend = items.filter { !it.skipped }
+                    val skipped = items.size - toSend.size
+                    val where = dirFilter?.let { " · ${it.ifEmpty { "hlavní složka" }}" } ?: ""
+                    "K odeslání na ${t.title}$where: ${toSend.size} (${fmtSize(toSend.sumOf { it.size })})" +
+                        (if (skipped > 0) " · neodesílat: $skipped" else "") +
+                        (if (SyncStore.running.value == true) " · odesílám…" else "")
+                }
             }
         }
 
@@ -1562,29 +1654,76 @@ class MainActivity : ComponentActivity() {
             btnSendSel.visibility = if (server) View.VISIBLE else View.GONE
         }
 
+        fun updateMainBtn() {
+            val b = mainBtnRef ?: return
+            b.text = when {
+                target == null -> "Nastavit server…"
+                SyncStore.running.value == true -> "Zastavit odesílání"
+                dirFilter != null -> "Odeslat složku"
+                else -> "Odeslat vše"
+            }
+        }
+
+        lateinit var refilter: () -> Unit
+
+        /** Čipy podsložek: „Vše“ + každá podsložka s počtem. */
+        fun rebuildChips() {
+            chipRow.removeAllViews()
+            val groups = allItems.groupBy { it.dir }.toSortedMap()
+            chipScroll.visibility = if (groups.size > 1) View.VISIBLE else View.GONE
+            fun chip(label: String, key: String?) = TextView(this).apply {
+                text = label
+                textSize = 13f
+                val sel = key == dirFilter
+                setTextColor(if (sel) Color.BLACK else Color.WHITE)
+                setBackgroundResource(if (sel) R.drawable.chip_on else R.drawable.pill)
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+                layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) }
+                setOnClickListener {
+                    dirFilter = key
+                    selected.clear()
+                    refilter()
+                }
+            }
+            chipRow.addView(chip("Vše (${allItems.size})", null))
+            for ((dir, list) in groups) chipRow.addView(chip("${dir.ifEmpty { "hlavní složka" }} (${list.size})", dir))
+        }
+
+        refilter = {
+            if (dirFilter != null && allItems.none { it.dir == dirFilter }) dirFilter = null
+            items.clear()
+            items.addAll(if (dirFilter == null) allItems else allItems.filter { it.dir == dirFilter })
+            val keys = items.map { it.uri.toString() }.toSet()
+            selected.retainAll(keys)
+            rebuildChips()
+            updateHeader()
+            updateSelBar()
+            updateMainBtn()
+            adapter.notifyDataSetChanged()
+        }
+
         fun reload() {
             ioExecutor.execute {
                 val list = SyncStore.scan(this, listId())
                 runOnUiThread {
-                    items.clear(); items.addAll(list)
-                    val keys = list.map { it.uri.toString() }.toSet()
-                    selected.retainAll(keys)
-                    sending.retainAll(keys)
-                    updateHeader()
-                    updateSelBar()
-                    adapter.notifyDataSetChanged()
+                    allItems.clear(); allItems.addAll(list)
+                    sending.retainAll(list.map { it.uri.toString() }.toSet())
+                    refilter()
                 }
             }
         }
 
         fun removeLocal(list: List<SyncStore.Item>) {
             val keys = list.map { it.uri.toString() }.toSet()
-            items.removeAll { it.uri.toString() in keys }
+            allItems.removeAll { it.uri.toString() in keys }
             selected.removeAll(keys)
-            updateHeader()
-            updateSelBar()
-            adapter.notifyDataSetChanged()
+            refilter()
             refreshPending()
+        }
+
+        fun setSkippedLocal(keys: Set<String>, mark: Boolean) {
+            for (i in allItems.indices) if (allItems[i].uri.toString() in keys) allItems[i] = allItems[i].copy(skipped = mark)
+            refilter()
         }
 
         /** Smazat z telefonu natrvalo (s potvrzením). [after] se zavolá po smazání. */
@@ -1618,11 +1757,14 @@ class MainActivity : ComponentActivity() {
                 .show()
         }
 
-        /** Nechat v telefonu, neodesílat na tento server. */
-        fun skipItems(list: List<SyncStore.Item>) {
+        /** Přepnout „Neodesílat“: když jsou všechny označené, zrušit označení, jinak označit. Zůstávají v galerii. */
+        fun toggleSkip(list: List<SyncStore.Item>) {
             val t = target ?: return
-            SyncStore.markSkipped(this, t.id, list.map { it.uri })
-            removeLocal(list)
+            if (list.isEmpty()) return
+            val mark = !list.all { it.skipped }
+            SyncStore.setSkipped(this, t.id, list.map { it.uri }, mark)
+            setSkippedLocal(list.map { it.uri.toString() }.toSet(), mark)
+            refreshPending()
         }
 
         fun sendItems(list: List<SyncStore.Item>): Boolean {
@@ -1633,6 +1775,10 @@ class MainActivity : ComponentActivity() {
             }
             if (list.isEmpty() || !canSend()) return false
             list.forEach { sending += it.uri.toString() }
+            if (list.any { it.skipped }) {
+                SyncStore.setSkipped(this, t.id, list.filter { it.skipped }.map { it.uri }, false)
+                setSkippedLocal(list.map { it.uri.toString() }.toSet(), false)
+            }
             adapter.notifyDataSetChanged()
             SyncStore.start(this, t.id, list.map { it.uri })
             return true
@@ -1662,18 +1808,20 @@ class MainActivity : ComponentActivity() {
             }
             fun vBtn(t: String) = TextView(this).apply {
                 text = t; textSize = 15f; gravity = Gravity.CENTER
+                setSingleLine(true)
                 setTextColor(Color.WHITE)
-                setPadding(dp(8), dp(14), dp(8), dp(14))
+                setPadding(dp(4), dp(14), dp(4), dp(14))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             val vDel = vBtn("Smazat")
-            val vSkip = vBtn("Nechat v tel.")
-            val vSend = vBtn("⇪ Odeslat").apply { setTextColor(ACCENT) }
+            val vSkip = vBtn("Odeslat")
+            val vSend = vBtn("⇪ Hned").apply { setTextColor(ACCENT) }
             val vClose = vBtn("Zavřít")
             val bottom = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 setBackgroundResource(R.drawable.bottom_shade)
-                setPadding(dp(8), dp(24), dp(8), dp(24))
+                // rezerva dole, kdyby se systémová lišta na chvíli ukázala
+                setPadding(dp(8), dp(24), dp(8), dp(56))
                 addView(vDel)
                 if (target != null) { addView(vSkip); addView(vSend) }
                 addView(vClose)
@@ -1693,7 +1841,11 @@ class MainActivity : ComponentActivity() {
                 val key = it.uri.toString()
                 title.text = "${idx + 1} / ${items.size}   ${if (it.isVideo) "▶ " else ""}${it.name}\n" +
                     listOf(it.dir.ifEmpty { "/" }, fmtSize(it.size)).joinToString(" · ") +
-                    (if (key in sending) " · čeká na odeslání" else "")
+                    (if (key in sending) " · čeká na odeslání" else "") +
+                    (if (it.skipped) " · NEODESÍLAT" else "")
+                // přepínač: bílé „Odeslat“ = půjde na server, žluté „Neodesílat“ = zůstane jen v telefonu
+                vSkip.text = if (it.skipped) "Neodesílat" else "Odeslat"
+                vSkip.setTextColor(if (it.skipped) ACCENT else Color.WHITE)
                 play.visibility = if (it.isVideo) View.VISIBLE else View.GONE
                 img.setImageBitmap(thumbs.get(key))   // nejdřív malý náhled, pak ostrý obrázek
                 val want = idx
@@ -1733,7 +1885,7 @@ class MainActivity : ComponentActivity() {
             }
             vSkip.setOnClickListener {
                 val it = items.getOrNull(idx) ?: return@setOnClickListener
-                skipItems(listOf(it))
+                toggleSkip(listOf(it))
                 show()
             }
             vSend.setOnClickListener {
@@ -1748,6 +1900,14 @@ class MainActivity : ComponentActivity() {
 
             dlg.setContentView(root)
             dlg.show()
+            // jako hlavní obrazovka: skrýt systémové lišty (vrátí se švihnutím od okraje)
+            dlg.window?.let { w ->
+                WindowCompat.setDecorFitsSystemWindows(w, false)
+                WindowInsetsControllerCompat(w, w.decorView).apply {
+                    hide(WindowInsetsCompat.Type.systemBars())
+                    systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                }
+            }
             show()
         }
 
@@ -1790,7 +1950,17 @@ class MainActivity : ComponentActivity() {
                         setMargins(0, dp(4), dp(4), 0)
                     })
                     frame.addView(bar, android.widget.FrameLayout.LayoutParams(-1, dp(6), Gravity.BOTTOM))
-                    h = Holder(img, badge, check, status, bar)
+                    val skipTag = TextView(this@MainActivity).apply {
+                        text = "NEODESÍLAT"; textSize = 10f
+                        setTypeface(null, android.graphics.Typeface.BOLD)
+                        setTextColor(Color.BLACK)
+                        setBackgroundColor(ACCENT)
+                        setPadding(dp(4), dp(1), dp(4), dp(1))
+                    }
+                    frame.addView(skipTag, android.widget.FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
+                        setMargins(dp(4), dp(4), 0, 0)
+                    })
+                    h = Holder(img, badge, check, status, bar, skipTag)
                     frame.tag = h
                     cellView = frame
                 } else {
@@ -1814,7 +1984,12 @@ class MainActivity : ComponentActivity() {
                 h.check.visibility = if (selecting) View.VISIBLE else View.GONE
                 h.check.text = if (isSel) "✓" else ""
                 h.check.setBackgroundResource(if (isSel) R.drawable.check_on else R.drawable.check_off)
-                h.img.alpha = if (selecting && !isSel) 0.6f else 1f
+                h.img.alpha = when {
+                    selecting && !isSel -> 0.6f
+                    item.skipped -> 0.55f
+                    else -> 1f
+                }
+                h.skipTag.visibility = if (item.skipped) View.VISIBLE else View.GONE
 
                 // odesílání
                 val pr = SyncStore.progress.value?.takeIf { it.uri == key }
@@ -1875,7 +2050,7 @@ class MainActivity : ComponentActivity() {
             adapter.notifyDataSetChanged()
         }
         btnDel.setOnClickListener { deleteItems(items.filter { it.uri.toString() in selected }) }
-        btnSkip.setOnClickListener { skipItems(items.filter { it.uri.toString() in selected }) }
+        btnSkip.setOnClickListener { toggleSkip(items.filter { it.uri.toString() in selected }) }
         btnSendSel.setOnClickListener {
             if (sendItems(items.filter { it.uri.toString() in selected })) {
                 selected.clear()
@@ -1902,6 +2077,7 @@ class MainActivity : ComponentActivity() {
                         ServerSettings.setActive(this@MainActivity, t.id)
                         sending.clear()
                         selected.clear()
+                        dirFilter = null
                         header.text = "Načítám…"
                         reload()
                         refreshPending()
@@ -1917,6 +2093,7 @@ class MainActivity : ComponentActivity() {
         box.addView(overallBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(10)).apply {
             marginStart = dp(24); marginEnd = dp(24); bottomMargin = dp(6)
         })
+        box.addView(chipScroll)
         box.addView(selBar)
         box.addView(grid, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(440)))
 
@@ -1957,6 +2134,7 @@ class MainActivity : ComponentActivity() {
             }
 
         val mainBtn = dlg.getButton(AlertDialog.BUTTON_POSITIVE)
+        mainBtnRef = mainBtn
         mainBtn.setOnClickListener {
             if (target == null) {
                 dlg.dismiss()
@@ -1967,10 +2145,15 @@ class MainActivity : ComponentActivity() {
                 SyncStore.stop(this)
                 return@setOnClickListener
             }
-            sendItems(items.toList())
+            val toSend = items.filter { !it.skipped }
+            if (toSend.isEmpty()) {
+                Toast.makeText(this, "Nic k odeslání – všechny fotky jsou označené Neodesílat", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            sendItems(toSend)
         }
         obsRunning = androidx.lifecycle.Observer { busy ->
-            if (target != null) mainBtn.text = if (busy == true) "Zastavit odesílání" else "Odeslat vše"
+            updateMainBtn()
             if (busy != true && sending.isNotEmpty()) {
                 sending.clear()
                 adapter.notifyDataSetChanged()
@@ -2170,14 +2353,17 @@ class MainActivity : ComponentActivity() {
         box.addView(sLabel("Podsložka"))
         box.addView(sub)
         box.addView(byDate)
-        box.addView(sNote("Stejná struktura podsložek se vytvoří i na serveru."))
+        box.addView(sNote("Stejná struktura podsložek se vytvoří i na serveru. Podsložku rychle přepneš ťuknutím na 📁 nahoře na hlavní obrazovce."))
+        val subInName = sCheck("Přidat podsložku na začátek názvu souboru (např. Zakázka_1234_foto_…)", prefs.getBoolean(KEY_SUB_IN_NAME, false))
+        box.addView(subInName)
         box.addView(sLabel("Začátek názvu fotek"))
         box.addView(prefix)
         box.addView(sLabel("Začátek názvu videí"))
         box.addView(prefixVideo)
         val save: () -> Unit = {
+            setSub(sub.text.toString())
             prefs.edit()
-                .putString(KEY_SUB, sub.text.toString().trim())
+                .putBoolean(KEY_SUB_IN_NAME, subInName.isChecked)
                 .putBoolean(KEY_BY_DATE, byDate.isChecked)
                 .putString(KEY_PREFIX, prefix.text.toString().trim())
                 .putString(KEY_PREFIX_VIDEO, prefixVideo.text.toString().trim())
@@ -2702,6 +2888,8 @@ class MainActivity : ComponentActivity() {
         const val HOLD_VIDEO = 0
         const val HOLD_BURST = 1
         const val FOCUS_STEPS = 40
+        const val KEY_RECENT_SUBS = "recentSubs"
+        const val KEY_SUB_IN_NAME = "subInName"
         const val UPDATE_INFO_URL = "https://github.com/best-family-app/Foto_to_folder/releases/download/latest/version.json"
         const val UPDATE_APK_URL = "https://github.com/best-family-app/Foto_to_folder/releases/download/latest/FotoDoSlozky.apk"
     }

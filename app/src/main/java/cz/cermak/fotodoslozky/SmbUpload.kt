@@ -540,7 +540,8 @@ object SyncStore {
         val dir: String,        // relativní cesta podsložky, např. "Zakázka 12/2026-12-02"
         val size: Long,
         val modified: Long,
-        val isVideo: Boolean
+        val isVideo: Boolean,
+        val skipped: Boolean = false   // označeno „Neodesílat“ – zůstává v galerii, Odeslat vše ho přeskočí
     )
 
     /** Seznam bez serveru: všechny fotky a videa ve složce. */
@@ -621,14 +622,24 @@ object SyncStore {
     }
 
     @Synchronized
-    fun markSent(ctx: Context, profileId: String, uri: Uri) {
-        of(ctx, profileId).sent.add(uri.toString()); save(ctx)
-    }
+    fun isSent(ctx: Context, profileId: String, uri: Uri): Boolean = uri.toString() in of(ctx, profileId).sent
 
     @Synchronized
-    fun markSkipped(ctx: Context, profileId: String, uris: Collection<Uri>) {
+    fun isSkipped(ctx: Context, profileId: String, uri: Uri): Boolean = uri.toString() in of(ctx, profileId).skip
+
+    @Synchronized
+    fun markSent(ctx: Context, profileId: String, uri: Uri) {
         val s = of(ctx, profileId)
-        uris.forEach { s.skip.add(it.toString()) }
+        s.sent.add(uri.toString())
+        s.skip.remove(uri.toString())
+        save(ctx)
+    }
+
+    /** Označit / odznačit „Neodesílat“ (soubor zůstává v galerii). */
+    @Synchronized
+    fun setSkipped(ctx: Context, profileId: String, uris: Collection<Uri>, skip: Boolean) {
+        val s = of(ctx, profileId)
+        uris.forEach { if (skip) s.skip.add(it.toString()) else s.skip.remove(it.toString()) }
         save(ctx)
     }
 
@@ -680,8 +691,8 @@ object SyncStore {
                     val size = if (it.isNull(3)) 0L else it.getLong(3)
                     if (size <= 0L) continue // právě se zapisuje
                     val uri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
-                    if (isDone(ctx, profileId, uri)) continue
-                    out += Item(uri, name, rel, size, if (it.isNull(4)) 0L else it.getLong(4), isVid)
+                    if (isSent(ctx, profileId, uri)) continue
+                    out += Item(uri, name, rel, size, if (it.isNull(4)) 0L else it.getLong(4), isVid, isSkipped(ctx, profileId, uri))
                 }
             }
         }
@@ -693,7 +704,7 @@ object SyncStore {
     fun refresh(ctx: Context) {
         val active = ServerSettings.active(ctx)?.takeIf { it.isValid }
         // bez serveru se počítají všechny fotky a videa ve složce (prohlížení a mazání)
-        pending.postValue(scan(ctx, active?.id ?: LOCAL).size)
+        pending.postValue(scan(ctx, active?.id ?: LOCAL).count { !it.skipped })
         changed.postValue((changed.value ?: 0) + 1)
     }
 
@@ -739,7 +750,7 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
             }
             val all = inputData.getBoolean("all", false)
             val wanted = inputData.getStringArray("uris")?.toSet() ?: emptySet()
-            val items = SyncStore.scan(ctx, cfg.id).filter { all || it.uri.toString() in wanted }
+            val items = SyncStore.scan(ctx, cfg.id).filter { if (all) !it.skipped else it.uri.toString() in wanted }
             if (items.isEmpty()) {
                 SyncStore.status.postValue("Nic k odeslání.")
                 return Result.success()
@@ -756,7 +767,7 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
             }) { up ->
                 for ((i, item) in items.withIndex()) {
                     if (isStopped) throw IOException("Zastaveno")
-                    if (SyncStore.isDone(ctx, cfg.id, item.uri)) continue
+                    if (SyncStore.isSent(ctx, cfg.id, item.uri)) continue
                     val label = "${cfg.title}: ${i + 1}/${items.size} ${item.name}"
                     SyncStore.status.postValue("$label – začínám…")
                     val raw: InputStream? = try {
