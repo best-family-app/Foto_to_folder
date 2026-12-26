@@ -1386,9 +1386,11 @@ class MainActivity : ComponentActivity() {
     private fun updateUploadBtn() {
         val n = SyncStore.pending.value ?: 0
         val busy = SyncStore.running.value == true
-        uploadBtn.visibility = if (serverReady || n > 0) View.VISIBLE else View.GONE
+        // vždy vidět: bez serveru slouží k prohlížení a mazání fotek ve složce
+        uploadBtn.visibility = View.VISIBLE
         uploadBtn.text = when {
             busy -> SyncStore.progress.value?.let { "⇪ ${it.overallPct} %" } ?: "⇪ Odesílám…"
+            !serverReady -> "▦ Fotky ($n)"
             n > 0 -> "⇪ Odeslat ($n)"
             else -> "⇪ Odesláno"
         }
@@ -1436,34 +1438,83 @@ class MainActivity : ComponentActivity() {
         else -> "${(b / 1000).coerceAtLeast(1)} kB"
     }
 
-    /** Seznam neodeslaných souborů: odeslat / zrušit jednotlivě nebo vše. */
+    /**
+     * Fotky a videa ve složce, které ještě nejsou na serveru (bez serveru všechny):
+     * mřížka náhledů, prohlížení přes celou obrazovku, mazání, hromadný výběr, odeslání.
+     */
     @SuppressLint("NewApi")
     private fun showSyncList() {
         val profiles = ServerSettings.all(this).filter { it.isValid }
-        var target = ServerSettings.active(this)?.takeIf { it.isValid } ?: profiles.firstOrNull()
-        if (target == null) {
-            Toast.makeText(this, "Nejdřív nastav server", Toast.LENGTH_SHORT).show()
-            showServerSettings()
-            return
-        }
+        var target: ServerCfg? = ServerSettings.active(this)?.takeIf { it.isValid } ?: profiles.firstOrNull()
+        fun listId() = target?.id ?: SyncStore.LOCAL
+
         val items = mutableListOf<SyncStore.Item>()
+        val selected = linkedSetOf<String>()
+        var selecting = false
         val sending = mutableSetOf<String>()
-        val thumbs = android.util.LruCache<String, android.graphics.Bitmap>(120)
-        val dateFmt = SimpleDateFormat("d.M. HH:mm", Locale("cs", "CZ"))
+        val thumbs = android.util.LruCache<String, Bitmap>(150)
+        val durations = HashMap<String, Long>()
+        val thumbPx = dp(140)
 
         val header = TextView(this).apply {
-            setPadding(dp(24), dp(8), dp(24), dp(8))
+            setPadding(dp(24), dp(8), dp(24), dp(4))
             textSize = 14f
             text = "Načítám…"
         }
-        val listView = android.widget.ListView(this)
+        val hint = TextView(this).apply {
+            setPadding(dp(24), 0, dp(24), dp(6))
+            textSize = 12f
+            alpha = 0.7f
+            text = "Ťuknutí = prohlédnout · podržení = vybrat více"
+        }
+        val progress = TextView(this).apply {
+            setPadding(dp(24), 0, dp(24), dp(4))
+            textSize = 13f
+            setTextColor(ACCENT)
+            visibility = View.GONE
+        }
+        val overallBar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            visibility = View.GONE
+        }
+
+        // lišta hromadného výběru
+        fun barBtn(t: String) = TextView(this).apply {
+            text = t; textSize = 14f; gravity = Gravity.CENTER
+            setTextColor(ACCENT)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+        }
+        val selCount = TextView(this).apply {
+            textSize = 14f
+            setPadding(dp(4), 0, dp(4), 0)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val btnAll = barBtn("Vše")
+        val btnDel = barBtn("Smazat")
+        val btnSkip = barBtn("Nechat")
+        val btnSendSel = barBtn("Odeslat")
+        val selBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), 0, dp(8), 0)
+            visibility = View.GONE
+            addView(selCount); addView(btnAll); addView(btnDel); addView(btnSkip); addView(btnSendSel)
+        }
+
+        val grid = android.widget.GridView(this).apply {
+            numColumns = 3
+            horizontalSpacing = dp(3)
+            verticalSpacing = dp(3)
+            stretchMode = android.widget.GridView.STRETCH_COLUMN_WIDTH
+            setPadding(dp(12), 0, dp(12), 0)
+            clipToPadding = false
+        }
 
         class Holder(
             val img: android.widget.ImageView,
-            val name: TextView,
-            val info: TextView,
-            val send: TextView,
-            val skip: TextView,
+            val badge: TextView,
+            val check: TextView,
+            val status: TextView,
             val bar: android.widget.ProgressBar
         ) { var key: String = "" }
 
@@ -1471,21 +1522,214 @@ class MainActivity : ComponentActivity() {
 
         fun updateHeader() {
             val total = items.sumOf { it.size }
-            header.text = if (items.isEmpty()) "Vše je odesláno. 👍"
-            else "Neodesláno: ${items.size} (${fmtSize(total)})" +
-                (if (SyncStore.running.value == true) " · odesílám…" else "")
+            val t = target
+            header.text = when {
+                items.isEmpty() && t == null -> "Ve složce nejsou žádné fotky ani videa."
+                items.isEmpty() -> "Vše je odesláno na ${t!!.title}. 👍"
+                t == null -> "Ve složce: ${items.size} (${fmtSize(total)}) · server není nastavený"
+                else -> "Neodesláno na ${t.title}: ${items.size} (${fmtSize(total)})" +
+                    (if (SyncStore.running.value == true) " · odesílám…" else "")
+            }
+        }
+
+        fun updateSelBar() {
+            if (selected.isEmpty()) selecting = false
+            selBar.visibility = if (selecting) View.VISIBLE else View.GONE
+            hint.visibility = if (selecting) View.GONE else View.VISIBLE
+            selCount.text = "Vybráno: ${selected.size}"
+            btnAll.text = if (selected.size == items.size && items.isNotEmpty()) "Nic" else "Vše"
+            val server = target != null
+            btnSkip.visibility = if (server) View.VISIBLE else View.GONE
+            btnSendSel.visibility = if (server) View.VISIBLE else View.GONE
         }
 
         fun reload() {
             ioExecutor.execute {
-                val list = SyncStore.scan(this, target!!.id)
+                val list = SyncStore.scan(this, listId())
                 runOnUiThread {
                     items.clear(); items.addAll(list)
-                    sending.retainAll(list.map { it.uri.toString() }.toSet())
+                    val keys = list.map { it.uri.toString() }.toSet()
+                    selected.retainAll(keys)
+                    sending.retainAll(keys)
                     updateHeader()
+                    updateSelBar()
                     adapter.notifyDataSetChanged()
                 }
             }
+        }
+
+        fun removeLocal(list: List<SyncStore.Item>) {
+            val keys = list.map { it.uri.toString() }.toSet()
+            items.removeAll { it.uri.toString() in keys }
+            selected.removeAll(keys)
+            updateHeader()
+            updateSelBar()
+            adapter.notifyDataSetChanged()
+            refreshPending()
+        }
+
+        /** Smazat z telefonu natrvalo (s potvrzením). [after] se zavolá po smazání. */
+        fun deleteItems(list0: List<SyncStore.Item>, after: () -> Unit = {}) {
+            val list = list0.filter { it.uri.toString() !in sending }
+            if (list.isEmpty()) {
+                Toast.makeText(this, "Soubory se právě odesílají – nejde je smazat", Toast.LENGTH_SHORT).show()
+                return
+            }
+            val word = if (list.size == 1) "soubor ${list[0].name}" else "${list.size} souborů"
+            AlertDialog.Builder(this)
+                .setMessage("Smazat $word z telefonu? Smazání nejde vrátit.")
+                .setPositiveButton("Smazat") { _, _ ->
+                    ioExecutor.execute {
+                        val deleted = list.filter {
+                            runCatching { android.provider.DocumentsContract.deleteDocument(contentResolver, it.uri) }.getOrDefault(false)
+                        }
+                        runOnUiThread {
+                            removeLocal(deleted)
+                            val failed = list.size - deleted.size
+                            Toast.makeText(
+                                this,
+                                "Smazáno: ${deleted.size}" + (if (failed > 0) ", nepodařilo se: $failed" else ""),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            after()
+                        }
+                    }
+                }
+                .setNegativeButton("Ponechat", null)
+                .show()
+        }
+
+        /** Nechat v telefonu, neodesílat na tento server. */
+        fun skipItems(list: List<SyncStore.Item>) {
+            val t = target ?: return
+            SyncStore.markSkipped(this, t.id, list.map { it.uri })
+            removeLocal(list)
+        }
+
+        fun sendItems(list: List<SyncStore.Item>): Boolean {
+            val t = target
+            if (t == null) {
+                showServerSettings()
+                return false
+            }
+            if (list.isEmpty() || !canSend()) return false
+            list.forEach { sending += it.uri.toString() }
+            adapter.notifyDataSetChanged()
+            SyncStore.start(this, t.id, list.map { it.uri })
+            return true
+        }
+
+        fun toggle(key: String) {
+            if (!selected.add(key)) selected.remove(key)
+            updateSelBar()
+            adapter.notifyDataSetChanged()
+        }
+
+        /** Prohlížení přes celou obrazovku, švihnutím další / předchozí. */
+        fun openViewer(start: Int) {
+            var idx = start
+            val dlg = android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+            val root = android.widget.FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+            val img = ZoomImageView(this)
+            val play = TextView(this).apply {
+                text = "▶"; textSize = 64f; setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                visibility = View.GONE
+            }
+            val title = TextView(this).apply {
+                setTextColor(Color.WHITE); textSize = 14f
+                setBackgroundResource(R.drawable.top_shade)
+                setPadding(dp(16), dp(28), dp(16), dp(24))
+            }
+            fun vBtn(t: String) = TextView(this).apply {
+                text = t; textSize = 15f; gravity = Gravity.CENTER
+                setTextColor(Color.WHITE)
+                setPadding(dp(8), dp(14), dp(8), dp(14))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val vDel = vBtn("Smazat")
+            val vSkip = vBtn("Nechat v tel.")
+            val vSend = vBtn("⇪ Odeslat").apply { setTextColor(ACCENT) }
+            val vClose = vBtn("Zavřít")
+            val bottom = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setBackgroundResource(R.drawable.bottom_shade)
+                setPadding(dp(8), dp(24), dp(8), dp(24))
+                addView(vDel)
+                if (target != null) { addView(vSkip); addView(vSend) }
+                addView(vClose)
+            }
+            root.addView(img, android.widget.FrameLayout.LayoutParams(-1, -1))
+            root.addView(play, android.widget.FrameLayout.LayoutParams(-1, -1))
+            root.addView(title, android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
+            root.addView(bottom, android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+
+            fun show() {
+                if (items.isEmpty()) {
+                    dlg.dismiss()
+                    return
+                }
+                idx = idx.coerceIn(0, items.size - 1)
+                val it = items[idx]
+                val key = it.uri.toString()
+                title.text = "${idx + 1} / ${items.size}   ${if (it.isVideo) "▶ " else ""}${it.name}\n" +
+                    listOf(it.dir.ifEmpty { "/" }, fmtSize(it.size)).joinToString(" · ") +
+                    (if (key in sending) " · čeká na odeslání" else "")
+                play.visibility = if (it.isVideo) View.VISIBLE else View.GONE
+                img.setImageBitmap(thumbs.get(key))   // nejdřív malý náhled, pak ostrý obrázek
+                val want = idx
+                thumbExecutor.execute {
+                    val b = runCatching {
+                        if (it.isVideo) MediaLoader.loadVideoFrame(this, it.uri, 1600) else MediaLoader.loadImage(this, it.uri, 2048)
+                    }.getOrNull()
+                    runOnUiThread {
+                        if (b != null && idx == want && items.getOrNull(idx)?.uri?.toString() == key) img.setImageBitmap(b)
+                    }
+                }
+            }
+
+            img.onSwipe = { d ->
+                val n = idx + d
+                if (n in items.indices) { idx = n; show() }
+            }
+            img.onTap = {
+                val v = if (bottom.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                bottom.visibility = v
+                title.visibility = v
+            }
+            play.setOnClickListener {
+                val it = items.getOrNull(idx) ?: return@setOnClickListener
+                try {
+                    startActivity(
+                        Intent(Intent.ACTION_VIEW).setDataAndType(it.uri, "video/*")
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    )
+                } catch (e: Exception) {
+                    Toast.makeText(this, "Video nejde přehrát: ${e.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+            vDel.setOnClickListener {
+                val it = items.getOrNull(idx) ?: return@setOnClickListener
+                deleteItems(listOf(it)) { show() }
+            }
+            vSkip.setOnClickListener {
+                val it = items.getOrNull(idx) ?: return@setOnClickListener
+                skipItems(listOf(it))
+                show()
+            }
+            vSend.setOnClickListener {
+                val it = items.getOrNull(idx) ?: return@setOnClickListener
+                if (sendItems(listOf(it))) {
+                    Toast.makeText(this, "Odesílá se: ${it.name}", Toast.LENGTH_SHORT).show()
+                    if (idx < items.size - 1) idx++
+                    show()
+                }
+            }
+            vClose.setOnClickListener { dlg.dismiss() }
+
+            dlg.setContentView(root)
+            dlg.show()
+            show()
         }
 
         adapter = object : android.widget.BaseAdapter() {
@@ -1494,119 +1738,151 @@ class MainActivity : ComponentActivity() {
             override fun getItemId(position: Int) = position.toLong()
 
             override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup?): View {
-                val row: View
+                val cellView: View
                 val h: Holder
                 if (convertView == null) {
+                    val frame = SquareFrame(this@MainActivity).apply { setBackgroundColor(0xFF333333.toInt()) }
                     val img = android.widget.ImageView(this@MainActivity).apply {
-                        layoutParams = LinearLayout.LayoutParams(dp(56), dp(56))
                         scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
-                        setBackgroundColor(0xFF333333.toInt())
                     }
-                    val name = TextView(this@MainActivity).apply { textSize = 14f; setSingleLine(true); ellipsize = android.text.TextUtils.TruncateAt.MIDDLE }
-                    val info = TextView(this@MainActivity).apply { textSize = 12f; alpha = 0.7f; setSingleLine(true); ellipsize = android.text.TextUtils.TruncateAt.END }
-                    val texts = LinearLayout(this@MainActivity).apply {
-                        orientation = LinearLayout.VERTICAL
-                        setPadding(dp(10), 0, dp(4), 0)
-                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                        addView(name); addView(info)
-                        addView(android.widget.ProgressBar(this@MainActivity, null, android.R.attr.progressBarStyleHorizontal).apply {
-                            max = 100
-                            visibility = View.GONE
-                            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(6)).apply { topMargin = dp(4) }
-                            tag = "bar"
-                        })
+                    val badge = TextView(this@MainActivity).apply {
+                        textSize = 11f; setTextColor(Color.WHITE)
+                        setBackgroundResource(R.drawable.pill)
+                        setPadding(dp(6), dp(1), dp(6), dp(1))
                     }
-                    fun action(t: String) = TextView(this@MainActivity).apply {
-                        text = t; textSize = 14f; gravity = Gravity.CENTER
-                        setPadding(dp(10), dp(12), dp(10), dp(12))
+                    val check = TextView(this@MainActivity).apply {
+                        textSize = 15f; gravity = Gravity.CENTER
+                        setTextColor(Color.BLACK)
+                    }
+                    val status = TextView(this@MainActivity).apply {
+                        textSize = 13f; gravity = Gravity.CENTER
                         setTextColor(ACCENT)
+                        setBackgroundColor(0x88000000.toInt())
                     }
-                    val send = action("Odeslat")
-                    val skip = action("✕")
-                    row = LinearLayout(this@MainActivity).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                        setPadding(dp(16), dp(6), dp(8), dp(6))
-                        addView(img); addView(texts); addView(send); addView(skip)
+                    val bar = android.widget.ProgressBar(this@MainActivity, null, android.R.attr.progressBarStyleHorizontal).apply {
+                        max = 100
                     }
-                    h = Holder(img, name, info, send, skip, texts.findViewWithTag("bar"))
-                    row.tag = h
+                    frame.addView(img, android.widget.FrameLayout.LayoutParams(-1, -1))
+                    frame.addView(status, android.widget.FrameLayout.LayoutParams(-1, -1))
+                    frame.addView(badge, android.widget.FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply {
+                        setMargins(dp(4), 0, 0, dp(6))
+                    })
+                    frame.addView(check, android.widget.FrameLayout.LayoutParams(dp(26), dp(26), Gravity.TOP or Gravity.END).apply {
+                        setMargins(0, dp(4), dp(4), 0)
+                    })
+                    frame.addView(bar, android.widget.FrameLayout.LayoutParams(-1, dp(6), Gravity.BOTTOM))
+                    h = Holder(img, badge, check, status, bar)
+                    frame.tag = h
+                    cellView = frame
                 } else {
-                    row = convertView
-                    h = row.tag as Holder
+                    cellView = convertView
+                    h = cellView.tag as Holder
                 }
 
                 val item = items[position]
                 val key = item.uri.toString()
                 h.key = key
-                h.name.text = (if (item.isVideo) "▶ " else "") + item.name
-                h.info.text = listOf(
-                    item.dir.ifEmpty { "/" },
-                    fmtSize(item.size),
-                    if (item.modified > 0) dateFmt.format(Date(item.modified)) else ""
-                ).filter { it.isNotEmpty() }.joinToString(" · ")
 
-                val isSending = key in sending
+                // video: ▶ a délka
+                if (item.isVideo) {
+                    val d = durations[key]
+                    h.badge.text = if (d != null && d > 0) "▶ " + fmtDuration(d * 1_000_000L) else "▶"
+                    h.badge.visibility = View.VISIBLE
+                } else h.badge.visibility = View.GONE
+
+                // výběr
+                val isSel = key in selected
+                h.check.visibility = if (selecting) View.VISIBLE else View.GONE
+                h.check.text = if (isSel) "✓" else ""
+                h.check.setBackgroundResource(if (isSel) R.drawable.check_on else R.drawable.check_off)
+                h.img.alpha = if (selecting && !isSel) 0.6f else 1f
+
+                // odesílání
                 val pr = SyncStore.progress.value?.takeIf { it.uri == key }
-                h.send.text = when {
-                    pr != null -> "${pr.pct} %" + (if (pr.speed.isNotEmpty()) "\n${pr.speed}" else "")
-                    isSending -> "čeká…"
-                    else -> "Odeslat"
-                }
-                h.bar.visibility = if (pr != null) View.VISIBLE else View.GONE
-                h.bar.progress = pr?.pct ?: 0
-                h.send.isEnabled = !isSending
-                h.send.alpha = if (isSending) 0.5f else 1f
-                h.send.setOnClickListener {
-                    if (!canSend()) return@setOnClickListener
-                    sending += key
-                    notifyDataSetChanged()
-                    SyncStore.start(this@MainActivity, target!!.id, listOf(item.uri))
-                }
-                h.skip.setOnClickListener {
-                    SyncStore.markSkipped(this@MainActivity, target!!.id, listOf(item.uri))
-                    items.remove(item)
-                    updateHeader()
-                    notifyDataSetChanged()
-                    refreshPending()
+                when {
+                    pr != null -> {
+                        h.status.visibility = View.VISIBLE
+                        h.status.text = "${pr.pct} %" + (if (pr.speed.isNotEmpty()) "\n${pr.speed}" else "")
+                        h.bar.visibility = View.VISIBLE
+                        h.bar.progress = pr.pct
+                    }
+                    key in sending -> {
+                        h.status.visibility = View.VISIBLE
+                        h.status.text = "čeká…"
+                        h.bar.visibility = View.GONE
+                    }
+                    else -> {
+                        h.status.visibility = View.GONE
+                        h.bar.visibility = View.GONE
+                    }
                 }
 
                 // náhled
                 val cached = thumbs.get(key)
                 h.img.setImageBitmap(cached)
-                if (cached == null && Build.VERSION.SDK_INT >= 29) {
+                if (cached == null) {
                     thumbExecutor.execute {
-                        val bmp = runCatching {
-                            contentResolver.loadThumbnail(item.uri, Size(dp(112), dp(112)), null)
-                        }.getOrNull() ?: return@execute
-                        thumbs.put(key, bmp)
-                        runOnUiThread { if (h.key == key) h.img.setImageBitmap(bmp) }
+                        val bmp = runCatching { MediaLoader.loadThumb(this@MainActivity, item.uri, item.isVideo, thumbPx) }.getOrNull()
+                        val dur = if (item.isVideo && durations[key] == null) MediaLoader.videoDuration(this@MainActivity, item.uri) else null
+                        runOnUiThread {
+                            if (dur != null) durations[key] = dur
+                            if (bmp != null) thumbs.put(key, bmp)
+                            if (h.key == key) {
+                                if (bmp != null) h.img.setImageBitmap(bmp)
+                                if (dur != null && dur > 0) h.badge.text = "▶ " + fmtDuration(dur * 1_000_000L)
+                            }
+                        }
                     }
                 }
-                return row
+                return cellView
             }
         }
-        listView.adapter = adapter
-
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        grid.adapter = adapter
+        grid.setOnItemClickListener { _, _, pos, _ ->
+            val it = items.getOrNull(pos) ?: return@setOnItemClickListener
+            if (selecting) toggle(it.uri.toString()) else openViewer(pos)
         }
+        grid.setOnItemLongClickListener { _, _, pos, _ ->
+            val it = items.getOrNull(pos) ?: return@setOnItemLongClickListener true
+            selecting = true
+            toggle(it.uri.toString())
+            true
+        }
+
+        btnAll.setOnClickListener {
+            if (selected.size == items.size) selected.clear() else items.forEach { selected += it.uri.toString() }
+            if (selected.isNotEmpty()) selecting = true
+            updateSelBar()
+            adapter.notifyDataSetChanged()
+        }
+        btnDel.setOnClickListener { deleteItems(items.filter { it.uri.toString() in selected }) }
+        btnSkip.setOnClickListener { skipItems(items.filter { it.uri.toString() in selected }) }
+        btnSendSel.setOnClickListener {
+            if (sendItems(items.filter { it.uri.toString() in selected })) {
+                selected.clear()
+                updateSelBar()
+                adapter.notifyDataSetChanged()
+            }
+        }
+
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         if (profiles.size > 1) {
             // výběr cílového serveru
             val pick = Spinner(this).apply {
-                adapter = ArrayAdapter(
+                this.adapter = ArrayAdapter(
                     this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
                     profiles.map { "Cíl: " + it.title + " (" + it.proto.name + ")" }
                 )
-                setSelection(profiles.indexOfFirst { it.id == target!!.id }.coerceAtLeast(0))
+                setSelection(profiles.indexOfFirst { it.id == target?.id }.coerceAtLeast(0))
                 setPadding(dp(16), dp(4), dp(16), 0)
                 onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
                     override fun onItemSelected(p: android.widget.AdapterView<*>?, v: View?, pos: Int, id: Long) {
                         val t = profiles[pos]
-                        if (t.id == target!!.id) return
+                        if (t.id == target?.id) return
                         target = t
                         ServerSettings.setActive(this@MainActivity, t.id)
                         sending.clear()
+                        selected.clear()
                         header.text = "Načítám…"
                         reload()
                         refreshPending()
@@ -1615,26 +1891,26 @@ class MainActivity : ComponentActivity() {
                 }
             }
             box.addView(pick)
-        } else {
-            header.text = "Cíl: ${target!!.title} – načítám…"
-        }
-        // průběh odesílání přímo v seznamu (hláška na hlavní obrazovce je pod dialogem schovaná)
-        val progress = TextView(this).apply {
-            setPadding(dp(24), 0, dp(24), dp(8))
-            textSize = 13f
-            setTextColor(ACCENT)
-            visibility = View.GONE
         }
         box.addView(header)
+        box.addView(hint)
         box.addView(progress)
-        val overallBar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100
-            visibility = View.GONE
-            setPadding(dp(24), 0, dp(24), 0)
-        }
         box.addView(overallBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(10)).apply {
-            marginStart = dp(24); marginEnd = dp(24); bottomMargin = dp(8)
+            marginStart = dp(24); marginEnd = dp(24); bottomMargin = dp(6)
         })
+        box.addView(selBar)
+        box.addView(grid, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(440)))
+
+        val obsChanged = androidx.lifecycle.Observer<Int> { reload() }
+        lateinit var obsRunning: androidx.lifecycle.Observer<Boolean>
+        val obsStatus = androidx.lifecycle.Observer<String?> { msg ->
+            // během přenosu ukazuje stav celkový průběh, hláška jen na konci
+            if (SyncStore.progress.value != null && msg != null && !msg.startsWith("✔") && !msg.startsWith("✘")) return@Observer
+            if (!msg.isNullOrEmpty() && (SyncStore.running.value == true || msg.startsWith("✔") || msg.startsWith("✘") || msg.startsWith("Odesílání zastaveno"))) {
+                progress.text = msg
+                progress.visibility = View.VISIBLE
+            }
+        }
         val obsProgress = androidx.lifecycle.Observer<SyncStore.Progress?> { pr ->
             if (pr == null) {
                 overallBar.visibility = View.GONE
@@ -1647,24 +1923,11 @@ class MainActivity : ComponentActivity() {
             }
             adapter.notifyDataSetChanged()
         }
-        box.addView(listView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(420)))
-
-        val obsChanged = androidx.lifecycle.Observer<Int> { reload() }
-        lateinit var obsRunning: androidx.lifecycle.Observer<Boolean>
-        val obsStatus = androidx.lifecycle.Observer<String?> { msg ->
-            // během přenosu ukazuje stav celkový průběh (obsProgress), hláška jen na konci
-            if (SyncStore.progress.value != null && msg != null && !msg.startsWith("✔") && !msg.startsWith("✘")) return@Observer
-            if (!msg.isNullOrEmpty() && (SyncStore.running.value == true || msg.startsWith("✔") || msg.startsWith("✘") || msg.startsWith("Odesílání zastaveno"))) {
-                progress.text = msg
-                progress.visibility = View.VISIBLE
-            }
-        }
 
         val dlg = AlertDialog.Builder(this)
-            .setTitle("K odeslání na server")
+            .setTitle(if (target == null) "Fotky ve složce" else "K odeslání na server")
             .setView(box)
-            .setPositiveButton("Odeslat vše", null)
-            .setNeutralButton("Zrušit vše", null)
+            .setPositiveButton(if (target == null) "Nastavit server…" else "Odeslat vše", null)
             .setNegativeButton("Zavřít", null)
             .show()
             .pauseCamera {
@@ -1674,38 +1937,26 @@ class MainActivity : ComponentActivity() {
                 SyncStore.progress.removeObserver(obsProgress)
             }
 
-        val sendBtn = dlg.getButton(AlertDialog.BUTTON_POSITIVE)
-        sendBtn.setOnClickListener {
+        val mainBtn = dlg.getButton(AlertDialog.BUTTON_POSITIVE)
+        mainBtn.setOnClickListener {
+            if (target == null) {
+                dlg.dismiss()
+                showServerSettings()
+                return@setOnClickListener
+            }
             if (SyncStore.running.value == true) {
                 SyncStore.stop(this)
                 return@setOnClickListener
             }
-            if (items.isEmpty() || !canSend()) return@setOnClickListener
-            items.forEach { sending += it.uri.toString() }
-            adapter.notifyDataSetChanged()
-            SyncStore.start(this, target!!.id)
+            sendItems(items.toList())
         }
         obsRunning = androidx.lifecycle.Observer { busy ->
-            sendBtn.text = if (busy == true) "Zastavit odesílání" else "Odeslat vše"
+            if (target != null) mainBtn.text = if (busy == true) "Zastavit odesílání" else "Odeslat vše"
             if (busy != true && sending.isNotEmpty()) {
                 sending.clear()
                 adapter.notifyDataSetChanged()
             }
             updateHeader()
-        }
-        dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-            if (items.isEmpty()) return@setOnClickListener
-            AlertDialog.Builder(this)
-                .setMessage("Zrušit odeslání všech ${items.size} souborů? V telefonu zůstanou, jen se už nebudou nabízet k odeslání.")
-                .setPositiveButton("Zrušit vše") { _, _ ->
-                    SyncStore.markSkipped(this, target!!.id, items.map { it.uri })
-                    items.clear()
-                    updateHeader()
-                    adapter.notifyDataSetChanged()
-                    refreshPending()
-                }
-                .setNegativeButton("Ponechat", null)
-                .show()
         }
 
         // obnovovat seznam a stav během odesílání

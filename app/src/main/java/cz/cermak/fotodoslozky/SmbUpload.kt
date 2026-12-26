@@ -543,6 +543,8 @@ object SyncStore {
         val isVideo: Boolean
     )
 
+    /** Seznam bez serveru: všechny fotky a videa ve složce. */
+    const val LOCAL = "_local"
     private const val FILE = "sync_state.json"
     private const val WORK_LEGACY = "smb-upload"
     private const val WORK = "smb-upload-manual"
@@ -689,8 +691,9 @@ object SyncStore {
 
     /** Přepočítá počet neodeslaných na aktivní server (volat mimo hlavní vlákno). */
     fun refresh(ctx: Context) {
-        val active = ServerSettings.active(ctx)
-        pending.postValue(if (active == null) 0 else scan(ctx, active.id).size)
+        val active = ServerSettings.active(ctx)?.takeIf { it.isValid }
+        // bez serveru se počítají všechny fotky a videa ve složce (prohlížení a mazání)
+        pending.postValue(scan(ctx, active?.id ?: LOCAL).size)
         changed.postValue((changed.value ?: 0) + 1)
     }
 

@@ -1,0 +1,205 @@
+package cz.cermak.fotodoslozky
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.graphics.RectF
+import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import android.util.Size
+import android.view.GestureDetector
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.widget.FrameLayout
+import android.widget.ImageView
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+
+/** Čtverec pro mřížku náhledů (výška = šířka). */
+class SquareFrame(context: Context) : FrameLayout(context) {
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        super.onMeasure(widthMeasureSpec, widthMeasureSpec)
+    }
+}
+
+/**
+ * Obrázek přes celou obrazovku: roztažení prstů = přiblížení (1–5×), tažení = posun,
+ * dvojité ťuknutí = přiblížit / zpět, švihnutí do strany (bez přiblížení) = další / předchozí.
+ */
+class ZoomImageView(context: Context) : ImageView(context) {
+    var onSwipe: ((Int) -> Unit)? = null      // +1 další, -1 předchozí
+    var onTap: (() -> Unit)? = null
+
+    private val m = Matrix()
+    private var zoom = 1f
+
+    init {
+        scaleType = ScaleType.MATRIX
+    }
+
+    override fun setImageBitmap(bm: Bitmap?) {
+        super.setImageBitmap(bm)
+        post { fit() }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        fit()
+    }
+
+    private fun fit() {
+        val d = drawable ?: return
+        if (width == 0 || height == 0 || d.intrinsicWidth <= 0) return
+        val dw = d.intrinsicWidth.toFloat()
+        val dh = d.intrinsicHeight.toFloat()
+        val s = min(width / dw, height / dh)
+        zoom = 1f
+        m.reset()
+        m.postScale(s, s)
+        m.postTranslate((width - dw * s) / 2f, (height - dh * s) / 2f)
+        imageMatrix = m
+    }
+
+    private fun clamp() {
+        val d = drawable ?: return
+        val r = RectF(0f, 0f, d.intrinsicWidth.toFloat(), d.intrinsicHeight.toFloat())
+        m.mapRect(r)
+        val dx = when {
+            r.width() <= width -> (width - r.width()) / 2f - r.left
+            r.left > 0 -> -r.left
+            r.right < width -> width - r.right
+            else -> 0f
+        }
+        val dy = when {
+            r.height() <= height -> (height - r.height()) / 2f - r.top
+            r.top > 0 -> -r.top
+            r.bottom < height -> height - r.bottom
+            else -> 0f
+        }
+        m.postTranslate(dx, dy)
+        imageMatrix = m
+    }
+
+    private val scaler = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScale(d: ScaleGestureDetector): Boolean {
+            val nz = (zoom * d.scaleFactor).coerceIn(1f, 5f)
+            val f = nz / zoom
+            zoom = nz
+            m.postScale(f, f, d.focusX, d.focusY)
+            clamp()
+            return true
+        }
+    })
+
+    private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDown(e: MotionEvent): Boolean = true
+
+        override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
+            if (zoom > 1.01f) {
+                m.postTranslate(-dx, -dy)
+                clamp()
+            }
+            return true
+        }
+
+        override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
+            if (zoom <= 1.01f && abs(vx) > abs(vy) && abs(vx) > 600) {
+                onSwipe?.invoke(if (vx < 0) 1 else -1)
+                return true
+            }
+            return false
+        }
+
+        override fun onDoubleTap(e: MotionEvent): Boolean {
+            if (zoom > 1.01f) fit() else {
+                zoom = 2.5f
+                m.postScale(2.5f, 2.5f, e.x, e.y)
+                clamp()
+            }
+            return true
+        }
+
+        override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+            onTap?.invoke()
+            return true
+        }
+    })
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        scaler.onTouchEvent(event)
+        if (!scaler.isInProgress) gestures.onTouchEvent(event)
+        return true
+    }
+}
+
+/** Načítání náhledů a fotek ze složky v telefonu (se správným otočením podle EXIF). */
+object MediaLoader {
+
+    /** Fotka zmenšená tak, aby delší strana byla nejvýš [maxDim] px. */
+    fun loadImage(ctx: Context, uri: Uri, maxDim: Int): Bitmap? {
+        val cr = ctx.contentResolver
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o) }
+        if (o.outWidth <= 0 || o.outHeight <= 0) return null
+        var sample = 1
+        while (max(o.outWidth, o.outHeight) / (sample * 2) >= maxDim) sample *= 2
+        val bmp = cr.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+        } ?: return null
+        val orientation = runCatching {
+            cr.openInputStream(uri)?.use {
+                ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            }
+        }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
+        val deg = when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            else -> 0f
+        }
+        if (deg == 0f) return bmp
+        val r = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(deg) }, true)
+        if (r !== bmp) bmp.recycle()
+        return r
+    }
+
+    /** Snímek z videa. */
+    fun loadVideoFrame(ctx: Context, uri: Uri, maxDim: Int): Bitmap? {
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(ctx, uri)
+            val f = mmr.frameAtTime ?: return null
+            val s = min(1f, maxDim.toFloat() / max(f.width, f.height))
+            if (s >= 1f) f else Bitmap.createScaledBitmap(f, (f.width * s).toInt(), (f.height * s).toInt(), true).also { f.recycle() }
+        } catch (e: Exception) {
+            null
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+
+    /** Délka videa v ms (0 = neznámá). */
+    fun videoDuration(ctx: Context, uri: Uri): Long {
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(ctx, uri)
+            mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        } catch (e: Exception) {
+            0L
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+
+    /** Malý náhled do mřížky. */
+    fun loadThumb(ctx: Context, uri: Uri, isVideo: Boolean, px: Int): Bitmap? {
+        if (Build.VERSION.SDK_INT >= 29) {
+            runCatching { ctx.contentResolver.loadThumbnail(uri, Size(px, px), null) }.getOrNull()?.let { return it }
+        }
+        return if (isVideo) loadVideoFrame(ctx, uri, px) else loadImage(ctx, uri, px)
+    }
+}
