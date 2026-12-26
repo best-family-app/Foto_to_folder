@@ -15,6 +15,12 @@
         android:layout_height="match_parent"
         android:visibility="gone" />
 
+    <cz.cermak.fotodoslozky.LevelView
+        android:id="@+id/level"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
     <View
         android:id="@+id/focus_ring"
         android:layout_width="72dp"
@@ -28,6 +34,19 @@
         android:layout_height="match_parent"
         android:alpha="0"
         android:background="#FFFFFF" />
+
+    <!-- odpočet samospouště -->
+    <TextView
+        android:id="@+id/countdown"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:shadowColor="#AA000000"
+        android:shadowRadius="12"
+        android:textColor="#FFFFFF"
+        android:textSize="110sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
 
     <!-- horní část: kam se ukládá, počítadlo, rychlá nastavení -->
     <LinearLayout
@@ -99,7 +118,12 @@
             <TextView
                 android:id="@+id/flash_mode"
                 style="@style/QuickButton"
-                android:text="Blesk: vyp" />
+                android:text="⚡ vyp" />
+
+            <TextView
+                android:id="@+id/timer"
+                style="@style/QuickButton"
+                android:text="⏱ vyp" />
 
             <TextView
                 android:id="@+id/ratio"
@@ -107,9 +131,10 @@
                 android:text="4:3" />
 
             <TextView
-                android:id="@+id/grid_toggle"
+                android:id="@+id/hdr"
                 style="@style/QuickButton"
-                android:text="Mřížka" />
+                android:text="HDR"
+                android:visibility="gone" />
 
             <TextView
                 android:id="@+id/flip"
@@ -132,9 +157,26 @@
             android:textSize="16sp"
             android:textStyle="bold"
             android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/lock_label"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/pill"
+            android:paddingStart="14dp"
+            android:paddingTop="4dp"
+            android:paddingEnd="14dp"
+            android:paddingBottom="4dp"
+            android:text="AE/AF ZÁMEK"
+            android:textColor="#FFD54F"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
     </LinearLayout>
 
-    <!-- spodní část: expozice, zoom, režim, spoušť -->
+    <!-- spodní část: PRO, expozice, zoom, režim, spoušť -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -145,6 +187,50 @@
         android:paddingTop="24dp"
         android:paddingEnd="16dp"
         android:paddingBottom="28dp">
+
+        <!-- režim PRO: ISO, čas, ostření, vyvážení bílé -->
+        <LinearLayout
+            android:id="@+id/pro_panel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp"
+            android:background="@drawable/pill"
+            android:orientation="vertical"
+            android:paddingStart="8dp"
+            android:paddingTop="6dp"
+            android:paddingEnd="8dp"
+            android:paddingBottom="2dp"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/pro_chips"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal" />
+
+            <LinearLayout
+                android:id="@+id/pro_bar_row"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/pro_value"
+                    android:layout_width="72dp"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:textColor="#FFD54F"
+                    android:textSize="14sp" />
+
+                <SeekBar
+                    android:id="@+id/pro_bar"
+                    android:layout_width="0dp"
+                    android:layout_height="44dp"
+                    android:layout_weight="1" />
+            </LinearLayout>
+        </LinearLayout>
 
         <LinearLayout
             android:id="@+id/exposure_row"
@@ -172,13 +258,46 @@
                 android:layout_weight="1" />
         </LinearLayout>
 
-        <LinearLayout
-            android:id="@+id/zoom_row"
+        <!-- zoom: tlačítka, po podržení posuvník -->
+        <FrameLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="12dp"
-            android:gravity="center"
-            android:orientation="horizontal" />
+            android:layout_marginBottom="12dp">
+
+            <LinearLayout
+                android:id="@+id/zoom_row"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:orientation="horizontal" />
+
+            <LinearLayout
+                android:id="@+id/zoom_slider_row"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:background="@drawable/pill"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="16dp"
+                android:paddingEnd="8dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/zoom_slider_text"
+                    android:layout_width="56dp"
+                    android:layout_height="wrap_content"
+                    android:textColor="#FFD54F"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <SeekBar
+                    android:id="@+id/zoom_slider"
+                    android:layout_width="0dp"
+                    android:layout_height="44dp"
+                    android:layout_weight="1"
+                    android:max="1000" />
+            </LinearLayout>
+        </FrameLayout>
 
         <TextView
             android:id="@+id/last"
@@ -189,35 +308,22 @@
             android:textColor="#E6FFFFFF"
             android:textSize="14sp" />
 
-        <LinearLayout
+        <!-- režimy: PRO · NOC · FOTO · PORTRÉT · VIDEO (vyplní se podle možností telefonu) -->
+        <HorizontalScrollView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginBottom="14dp"
-            android:gravity="center"
-            android:orientation="horizontal">
+            android:fillViewport="true"
+            android:scrollbars="none">
 
-            <TextView
-                android:id="@+id/mode_photo"
+            <LinearLayout
+                android:id="@+id/mode_row"
                 android:layout_width="wrap_content"
                 android:layout_height="40dp"
+                android:layout_gravity="center_horizontal"
                 android:gravity="center"
-                android:paddingStart="18dp"
-                android:paddingEnd="18dp"
-                android:text="FOTO"
-                android:textColor="#FFFFFF"
-                android:textSize="15sp" />
-
-            <TextView
-                android:id="@+id/mode_video"
-                android:layout_width="wrap_content"
-                android:layout_height="40dp"
-                android:gravity="center"
-                android:paddingStart="18dp"
-                android:paddingEnd="18dp"
-                android:text="VIDEO"
-                android:textColor="#FFFFFF"
-                android:textSize="15sp" />
-        </LinearLayout>
+                android:orientation="horizontal" />
+        </HorizontalScrollView>
 
         <LinearLayout
             android:layout_width="match_parent"
