@@ -1477,17 +1477,28 @@ class MainActivity : ComponentActivity() {
         if (recording != null) return
         val current = prefs.getString(KEY_SUB, "")!!.trim()
         ioExecutor.execute {
-            // existující podsložky ve složce (bez složek podle data)
-            val existing = runCatching {
+            // existující podsložky ve složce (bez složek podle data); null = složku nejde přečíst
+            val existing: List<String>? = runCatching {
                 treeDir()?.listFiles()?.filter { it.isDirectory && !(it.name ?: "").startsWith(".") }
                     ?.mapNotNull { it.name }
                     ?.filter { !Regex("\\d{4}-\\d{2}-\\d{2}").matches(it) }
-                    ?: emptyList()
-            }.getOrDefault(emptyList())
+            }.getOrNull()
             runOnUiThread {
-                val names = (recentSubs() + existing.sortedBy { it.lowercase() }).distinct()
+                var recent = recentSubs()
+                if (existing != null) {
+                    // smazané podsložky vyřadit z naposledy použitých (vybraná zůstává – při focení se vytvoří znovu)
+                    val kept = recent.filter { it in existing || it == current }
+                    if (kept.size != recent.size) {
+                        prefs.edit().putString(KEY_RECENT_SUBS, kept.joinToString("\n")).apply()
+                        recent = kept
+                    }
+                }
+                val names = (recent + (existing ?: emptyList()).sortedBy { it.lowercase() }).distinct()
                 val labels = mutableListOf("➕ Nová podsložka…", (if (current.isEmpty()) "● " else "○ ") + "Bez podsložky (přímo do ${treeDir()?.name ?: "složky"})")
-                names.forEach { labels += (if (it == current) "● " else "○ ") + it }
+                names.forEach {
+                    val gone = existing != null && it == current && it !in existing
+                    labels += (if (it == current) "● " else "○ ") + it + (if (gone) " (smazaná – při focení se vytvoří znovu)" else "")
+                }
                 AlertDialog.Builder(this)
                     .setTitle("Kam ukládat")
                     .setItems(labels.toTypedArray()) { _, i ->
