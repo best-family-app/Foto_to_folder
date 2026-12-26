@@ -1,1 +1,1 @@
-Menší instalační soubor – jen pro 64bitové procesory ARM (všechny současné telefony Samsung).
+Aktualizace: stažený instalační soubor zůstane v telefonu – když instalaci zastaví Automatické blokování, další pokus už nestahuje znovu.
