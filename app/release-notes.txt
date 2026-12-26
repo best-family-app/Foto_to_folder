@@ -1,1 +1,2 @@
-Aktualizace: stažený instalační soubor zůstane v telefonu – když instalaci zastaví Automatické blokování, další pokus už nestahuje znovu.
+Aktualizace: stahování pokračuje i po zavření okna O aplikaci; po návratu je vidět průběh nebo tlačítko Nainstalovat. Instalace se sama nespustí – po stažení se aplikace zeptá.
+Stažený instalační soubor zůstává – po zastavení Automatickým blokováním se nestahuje znovu.
