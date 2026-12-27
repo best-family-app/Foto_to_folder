@@ -159,7 +159,10 @@ object RemoteCache {
     fun cachedFile(ctx: Context, cfg: ServerCfg, subDir: String, e: RemoteEntry): File? =
         file(ctx, cfg, subDir, e).takeIf { it.exists() && it.length() > 0 }
 
-    /** Smaže celou mezipaměť (pro měření rychlosti stahování). */
+    /** Velikost mezipaměti v bajtech. */
+    fun size(ctx: Context): Long = dir(ctx).listFiles()?.sumOf { it.length() } ?: 0L
+
+    /** Smaže celou mezipaměť. */
     fun clear(ctx: Context) {
         dir(ctx).listFiles()?.forEach { it.delete() }
     }

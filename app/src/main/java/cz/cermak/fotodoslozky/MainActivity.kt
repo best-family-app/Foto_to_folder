@@ -2156,7 +2156,6 @@ class MainActivity : ComponentActivity() {
             .setCustomTitle(xTitle("Na serveru"))
             .setView(box)
             .setPositiveButton("← Zpět", null)
-            .setNeutralButton("Smazat paměť", null)
             .show()
             .pauseCamera { session.close() }
         // Zpět o úroveň výš (okno nezavírá); ve výchozí složce neaktivní
@@ -2170,14 +2169,6 @@ class MainActivity : ComponentActivity() {
                 if (up.visibility == View.VISIBLE) up.performClick() else bdlg.dismiss()
                 true
             } else code == KeyEvent.KEYCODE_BACK
-        }
-        // mezipaměť stažených fotek – pro měření skutečné rychlosti stahování
-        bdlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-            RemoteCache.clear(this)
-            thumbs.evictAll()
-            requested.clear()
-            adapter.notifyDataSetChanged()
-            Toast.makeText(this, "Mezipaměť smazána – fotky se znovu stáhnou ze serveru", Toast.LENGTH_SHORT).show()
         }
         load()
     }
@@ -3846,6 +3837,19 @@ class MainActivity : ComponentActivity() {
         box.addView(updateBtn)
         box.addView(sNote("Před instalací aktualizace dočasně vypni Samsung Automatické blokování (Nastavení → Zabezpečení a soukromí → Automatické blokování) a po instalaci ho zase zapni."))
         box.addView(blockBtn)
+        // stažené kopie fotek ze serveru (prohlížení Na serveru) – mažou se i samy nad 300 MB
+        val cacheNote = sNote("")
+        val cacheBtn = Button(this).apply { text = "Vymazat stažené fotky ze serveru" }
+        fun showCache() { cacheNote.text = "Paměť prohlížení serveru: ${fmtSize(RemoteCache.size(this))} (nad 300 MB se nejstarší mažou samy; na serveru se nic nemaže)" }
+        showCache()
+        cacheBtn.setOnClickListener {
+            RemoteCache.clear(this)
+            showCache()
+            Toast.makeText(this, "Stažené kopie smazány – fotky na serveru zůstávají", Toast.LENGTH_SHORT).show()
+        }
+        box.addView(sLabel("Paměť"))
+        box.addView(cacheNote)
+        box.addView(cacheBtn)
 
         var checking = false
         /** Zobrazí aktuální stav (i když stahování běží z dřívějška). */
