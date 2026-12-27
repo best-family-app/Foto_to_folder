@@ -1905,19 +1905,6 @@ class MainActivity : ComponentActivity() {
                 val cached = RemoteCache.cachedFile(this, cfg, dir, e)
                 val b = if (cached != null) MediaLoader.loadThumb(this, Uri.fromFile(cached), false, thumbPx)
                 else exifThumb(up2.head(dir, e.name, 72 * 1024))
-                if (b == null && cached == null) {
-                    // fotka nemá vložený náhled → stáhnout celou (až po ostatních miniaturách, jen co je vidět)
-                    session.submit({ up3 ->
-                        if (e.name !in visibleNames.get() || viewerOpen) { runOnUiThread { requested.remove(key) }; return@submit }
-                        val f = RemoteCache.fetch(this, cfg, dir, e, up3)
-                        val b2 = MediaLoader.loadThumb(this, Uri.fromFile(f), false, thumbPx)
-                        runOnUiThread {
-                            if (b2 != null) thumbs.put(key, b2) else noThumb += key
-                            adapter.notifyDataSetChanged()
-                        }
-                    }, RemoteSession.THUMB_FULL) { runOnUiThread { requested.remove(key) } }
-                    return@submit
-                }
                 runOnUiThread {
                     if (b != null) thumbs.put(key, b) else noThumb += key
                     adapter.notifyDataSetChanged()
