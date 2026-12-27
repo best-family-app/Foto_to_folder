@@ -515,8 +515,14 @@ object Ftp {
             val path = dirPath(subDir).trimEnd('/') + "/" + fileName
             val ins = c.retrieveFileStream(path) ?: throw IOException("Čtení $fileName selhalo: ${c.replyString.trim()}")
             val data = try { Transfer.readUpTo(ins, max) } finally { runCatching { ins.close() } }
-            // přenos byl přerušen předčasně – server odpoví 426, spojení zůstává použitelné
+            // přenos byl přerušen předčasně – server odpoví 426 (někdy ještě 226);
+            // přebytečné odpovědi dočíst, jinak by se rozhodily odpovědi dalších příkazů
             runCatching { c.completePendingCommand() }
+            var synced = false
+            for (i in 0 until 3) {
+                if (runCatching { c.sendNoOp() }.getOrDefault(false)) { synced = true; break }
+            }
+            if (!synced) throw IOException("Spojení se po načtení náhledu rozhodilo")   // → nové připojení
             return data
         }
 

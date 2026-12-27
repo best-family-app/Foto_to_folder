@@ -1835,6 +1835,8 @@ class MainActivity : ComponentActivity() {
         val thumbs = android.util.LruCache<String, Bitmap>(120)
         val wanted = HashSet<String>()                    // miniatury, které jsou právě vidět
         val requested = HashSet<String>()
+        val noThumb = HashSet<String>()                   // fotky bez vloženého náhledu (už nezkoušet)
+        val thumbTries = HashMap<String, Int>()            // počet neúspěšných pokusů o miniaturu
         val thumbPx = dp(140)
         var viewerOpen = false                            // při prohlížení fotky miniatury čekají
         val wifi = run {
@@ -1873,7 +1875,7 @@ class MainActivity : ComponentActivity() {
 
         fun requestThumb(e: RemoteEntry) {
             val key = path + "/" + e.name
-            if (!loadThumbs || !isImage(e.name) || thumbs.get(key) != null || !requested.add(key)) return
+            if (!loadThumbs || !isImage(e.name) || thumbs.get(key) != null || key in noThumb || !requested.add(key)) return
             val dir = path
             session.submit({ up2 ->
                 if (key !in wanted || viewerOpen) { requested.remove(key); return@submit }
@@ -1882,10 +1884,19 @@ class MainActivity : ComponentActivity() {
                 val b = if (cached != null) MediaLoader.loadThumb(this, Uri.fromFile(cached), false, thumbPx)
                 else exifThumb(up2.head(dir, e.name, 72 * 1024))
                 runOnUiThread {
-                    if (b != null) thumbs.put(key, b)
+                    if (b != null) thumbs.put(key, b) else noThumb += key
                     adapter.notifyDataSetChanged()
                 }
-            }, RemoteSession.THUMB) { requested.remove(key) }
+            }, RemoteSession.THUMB) {
+                // chyba spojení: zkusit znovu (nejvýš 3×)
+                runOnUiThread {
+                    requested.remove(key)
+                    val n = (thumbTries[key] ?: 0) + 1
+                    thumbTries[key] = n
+                    if (n >= 3) noThumb += key
+                    ui.postDelayed({ adapter.notifyDataSetChanged() }, 800)
+                }
+            }
         }
 
         adapter = object : android.widget.BaseAdapter() {
@@ -2058,7 +2069,7 @@ class MainActivity : ComponentActivity() {
             up.visibility = if (path.isNotEmpty() || (canGoAbove && baseSegs.isNotEmpty())) View.VISIBLE else View.INVISIBLE
             upStateListener?.invoke(up.visibility == View.VISIBLE)
             status.text = "Načítám…"
-            entries.clear(); wanted.clear(); requested.clear()
+            entries.clear(); wanted.clear(); requested.clear(); thumbTries.clear()
             adapter.notifyDataSetChanged()
             val dir = path
             session.submit({ up2 ->
