@@ -1,1 +1,1 @@
-Na serveru: zobrazená fotka se stahuje přednostně (před sousedními a miniaturami), průběh v %.
+Na serveru: oprava zaseknutého „načítám“ u předem stahované fotky, průběh v %, miniatury čekají během prohlížení.
