@@ -1,1 +1,1 @@
-Galerie: záložka „Na serveru“ – prohlížení složek a fotek přímo na serveru s předem načtenou další fotkou (jen čtení).
+Na serveru: v prohlížení se ukazuje rychlost stahování a doba zpracování fotky (měření).
