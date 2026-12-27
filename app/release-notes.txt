@@ -1,1 +1,1 @@
-Galerie: hlavní tlačítko odešle vybrané fotky („Odeslat vybrané (3)“), jinak vše s počtem. Lišta výběru bez tlačítka Odeslat.
+Galerie: záložka „Na serveru“ – prohlížení složek a fotek přímo na serveru s předem načtenou další fotkou (jen čtení).
