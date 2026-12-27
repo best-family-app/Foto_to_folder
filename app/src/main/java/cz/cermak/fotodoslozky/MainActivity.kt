@@ -118,6 +118,18 @@ class MainActivity : ComponentActivity() {
     private lateinit var lastThumb: android.widget.ImageView
     private lateinit var thumbBadge: TextView
     private var lastThumbKey: String? = null
+    /** Snímek spustil časovač (nebo dlaň) – pro zvuk závěrky platí nastavení časovače. */
+    private var timerShot = false
+    private val shutterSound by lazy { android.media.MediaActionSound().apply { load(android.media.MediaActionSound.SHUTTER_CLICK) } }
+    private var beeper: android.media.ToneGenerator? = null
+    /** Okolní světlo v luxech ze snímače (null = telefon snímač nemá / zatím neměřeno). */
+    private var ambientLux: Float? = null
+    private val lightListener = object : android.hardware.SensorEventListener {
+        override fun onSensorChanged(e: android.hardware.SensorEvent) { ambientLux = e.values.firstOrNull() }
+        override fun onAccuracyChanged(s: android.hardware.Sensor?, a: Int) {}
+    }
+    /** Naplánovaná bliknutí LED během odpočtu (při zrušení se odstraní). */
+    private val blinkRuns = mutableListOf<Runnable>()
     private lateinit var flashBtn: TextView
     private lateinit var timerBtn: TextView
     private lateinit var ratioBtn: TextView
@@ -407,6 +419,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // okolní světlo (pro jas blikání při odpočtu) – snímač je úsporný
+        runCatching {
+            val sm = getSystemService(SENSOR_SERVICE) as android.hardware.SensorManager
+            sm.getDefaultSensor(android.hardware.Sensor.TYPE_LIGHT)?.let {
+                sm.registerListener(lightListener, it, android.hardware.SensorManager.SENSOR_DELAY_NORMAL)
+            }
+        }
         refreshUpdatePill()
         loadNewestThumb()
         updateFolderLabel()
@@ -415,6 +434,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        runCatching { (getSystemService(SENSOR_SERVICE) as android.hardware.SensorManager).unregisterListener(lightListener) }
         if (leverActive) stopLever()
         level.stop()
         cancelCountdown()
@@ -428,6 +448,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         orientation.disable()
+        runCatching { shutterSound.release() }
+        runCatching { beeper?.release() }
         palm.close()
         recording?.stop()
         ioExecutor.shutdown()
@@ -917,10 +939,16 @@ class MainActivity : ComponentActivity() {
                 if (left <= 0) {
                     countdownText.visibility = View.GONE
                     countdown = null
+                    stopBlinks()
+                    timerShot = true
                     shoot()
+                    timerShot = false
                     return
                 }
                 countdownText.text = left.toString()
+                // poslední sekunda: 3× rychle, jinak jednou; vše skončí ~0,5 s před snímkem
+                val times = if (left == 1) listOf(0L, 170L, 340L) else listOf(0L)
+                countdownSignal(times, last = left == 1)
                 left--
                 ui.postDelayed(this, 1000)
             }
@@ -933,6 +961,58 @@ class MainActivity : ComponentActivity() {
         countdown?.let { ui.removeCallbacks(it) }
         countdown = null
         countdownText.visibility = View.GONE
+        stopBlinks()
+    }
+
+    /** Zvuk závěrky podle nastavení (běžné focení / časovač); ztlumený telefon = ticho. */
+    private fun playShutter() {
+        val on = if (timerShot) prefs.getBoolean(KEY_SOUND_TIMER, false) else prefs.getBoolean(KEY_SOUND_SHOT, false)
+        if (!on || !soundAllowed()) return
+        runCatching { shutterSound.play(android.media.MediaActionSound.SHUTTER_CLICK) }
+    }
+
+    private fun soundAllowed(): Boolean {
+        val am = getSystemService(AUDIO_SERVICE) as android.media.AudioManager
+        return am.ringerMode == android.media.AudioManager.RINGER_MODE_NORMAL
+    }
+
+    /** Pípnutí a bliknutí LED v jedné sekundě odpočtu. */
+    private fun countdownSignal(times: List<Long>, last: Boolean) {
+        val beep = prefs.getBoolean(KEY_SOUND_TIMER, false) && soundAllowed()
+        val led = prefs.getBoolean(KEY_TIMER_BLINK, false) && !prefs.getBoolean(KEY_FRONT, false) &&
+            camera?.cameraInfo?.hasFlashUnit() == true && !torchOn
+        if (!beep && !led) return
+        // délka bliknutí podle okolního světla: v noci krátce (neoslní), ve dne déle (je vidět)
+        val lux = ambientLux
+        val dur = when {
+            lux == null -> 90L
+            lux < 15f -> 45L
+            lux < 300f -> 90L
+            else -> 170L
+        }.let { if (last) it.coerceAtMost(90L) else it }
+        for (t in times) {
+            val r = Runnable {
+                if (beep) runCatching {
+                    if (beeper == null) beeper = android.media.ToneGenerator(android.media.AudioManager.STREAM_NOTIFICATION, 70)
+                    beeper?.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, if (last) 60 else 90)
+                }
+                if (led) {
+                    camera?.cameraControl?.enableTorch(true)
+                    val off = Runnable { if (!torchOn) camera?.cameraControl?.enableTorch(false) }
+                    blinkRuns += off
+                    ui.postDelayed(off, dur)
+                }
+            }
+            blinkRuns += r
+            ui.postDelayed(r, t)
+        }
+    }
+
+    /** Zrušit naplánovaná bliknutí a vrátit svítilnu do stavu před odpočtem. */
+    private fun stopBlinks() {
+        blinkRuns.forEach { ui.removeCallbacks(it) }
+        blinkRuns.clear()
+        if (prefs.getBoolean(KEY_TIMER_BLINK, false)) camera?.cameraControl?.enableTorch(torchOn)
     }
 
     // ---------- zoom ----------
@@ -1334,6 +1414,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         blink()
+        if (!bursting) playShutter()
         pending.incrementAndGet()
         updateCount()
 
@@ -1398,6 +1479,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         blink()
+        playShutter()
         pending.incrementAndGet()
         updateCount()
         lastText.text = "Portrét: zpracovávám…"
@@ -3019,6 +3101,9 @@ class MainActivity : ComponentActivity() {
     private fun showControlSettings(onClosed: () -> Unit) = categoryDialog("Ovládání", onClosed) { box ->
         val hold = sSpinner(listOf("Rychlé video", "Sériové snímky"), prefs.getInt(KEY_HOLD, HOLD_VIDEO))
         val vib = sCheck("Zavibrovat po uložení", prefs.getBoolean(KEY_VIBRATE, true))
+        val soundShot = sCheck("Zvuk závěrky při běžném focení", prefs.getBoolean(KEY_SOUND_SHOT, false))
+        val soundTimer = sCheck("Zvuk u časovače (pípání odpočtu a závěrka)", prefs.getBoolean(KEY_SOUND_TIMER, false))
+        val blinkCb = sCheck("Blikat svítilnou při odpočtu (zadní kamera)", prefs.getBoolean(KEY_TIMER_BLINK, false))
         val palmCb = sCheck("Focení dlaní ✋", prefs.getBoolean(KEY_PALM, false))
         val leverSp = sSpinner(listOf("Páčka (rychlost podle výchylky)", "Posuvník (přesná hodnota)"),
             if (prefs.getBoolean(KEY_ZOOM_LEVER, true)) 0 else 1)
@@ -3026,7 +3111,12 @@ class MainActivity : ComponentActivity() {
         box.addView(sLabel("Podržení spouště (FOTO, PRO)"))
         box.addView(hold)
         box.addView(vib)
-        box.addView(sNote("Tlačítka hlasitosti fungují jako spoušť. Časovač (samospoušť) se zapíná ikonou nahoře."))
+        box.addView(soundShot)
+        box.addView(sNote("Tlačítka hlasitosti fungují jako spoušť. Ve ztlumeném telefonu se žádný zvuk nepřehraje."))
+        box.addView(Ui.section(this, "Časovač"))
+        box.addView(soundTimer)
+        box.addView(blinkCb)
+        box.addView(sNote("Svítilna blikne každou sekundu, před vyfocením 3× rychle. Délka bliknutí se řídí okolním světlem – v noci krátce, aby neoslnila, ve dne déle. Časovač se zapíná ikonou nahoře; platí i pro focení dlaní."))
         box.addView(Ui.section(this, "Zoom"))
         box.addView(sLabel("Podržení tlačítka zoomu ve FOTO a PRO (ve VIDEU vždy páčka)"))
         box.addView(leverSp)
@@ -3038,6 +3128,9 @@ class MainActivity : ComponentActivity() {
             prefs.edit()
                 .putInt(KEY_HOLD, hold.selectedItemPosition)
                 .putBoolean(KEY_VIBRATE, vib.isChecked)
+                .putBoolean(KEY_SOUND_SHOT, soundShot.isChecked)
+                .putBoolean(KEY_SOUND_TIMER, soundTimer.isChecked)
+                .putBoolean(KEY_TIMER_BLINK, blinkCb.isChecked)
                 .putBoolean(KEY_PALM, palmCb.isChecked)
                 .putBoolean(KEY_ZOOM_LEVER, leverSp.selectedItemPosition == 0)
                 .apply()
@@ -3619,6 +3712,9 @@ class MainActivity : ComponentActivity() {
         const val KEY_PALM = "palmGesture"
         const val KEY_ZOOM_LEVER = "zoomLever"
         const val KEY_HINT_COUNT = "galleryHintCount"
+        const val KEY_SOUND_SHOT = "soundShot"
+        const val KEY_SOUND_TIMER = "soundTimer"
+        const val KEY_TIMER_BLINK = "timerBlink"
         val DATE_DIR = Regex("\\d{4}-\\d{2}-\\d{2}")
         const val KEY_HDR = "hdr"
         const val KEY_LEVEL = "level"
