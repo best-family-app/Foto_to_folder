@@ -1,1 +1,1 @@
-Nové fotky obsahují vložený náhled (EXIF) – miniatury na serveru se načtou skoro hned.
+Na serveru: miniatury jen z náhledu vloženého ve fotce (standard, bez stahování celých souborů); fotky bez náhledu mají ikonu.
