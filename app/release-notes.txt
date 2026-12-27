@@ -1,1 +1,1 @@
-Na serveru: miniatury se spolehlivě načtou všechny (oprava rozhozeného FTP spojení po načtení náhledu, opakování při chybě).
+Na serveru: miniatury i u fotek bez vloženého náhledu (stáhne se celá fotka, jen pro to, co je na obrazovce).
