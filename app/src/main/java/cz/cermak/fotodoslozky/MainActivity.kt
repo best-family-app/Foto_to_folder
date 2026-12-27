@@ -587,7 +587,7 @@ class MainActivity : ComponentActivity() {
                 camera = provider.bindToLifecycle(this, base, pv, vc)
                 videoCapture = vc
             } else {
-                val ic = ImageCapture.Builder()
+                val icBuilder = ImageCapture.Builder()
                     .setCaptureMode(
                         if (prefs.getBoolean(KEY_FAST, true)) ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
                         else ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
@@ -600,7 +600,14 @@ class MainActivity : ComponentActivity() {
                             .setResolutionStrategy(photoStrategy())
                             .build()
                     )
-                    .build()
+                // vložený náhled (EXIF) do fotky – rychlé miniatury i na serveru; jen velikost, kterou kamera
+                // podporuje, a jen bez rozšíření Samsungu (noc / portrét / HDR)
+                val usesExt = mode == Mode.NIGHT || (mode == Mode.PORTRAIT && bokehAvailable) ||
+                    (mode == Mode.PHOTO && hdrAvailable && prefs.getBoolean(KEY_HDR, false))
+                if (!usesExt) jpegThumbSize(front)?.let {
+                    runCatching { Camera2Interop.Extender(icBuilder).setCaptureRequestOption(CaptureRequest.JPEG_THUMBNAIL_SIZE, it) }
+                }
+                val ic = icBuilder.build()
                 ic.targetRotation = rotation
                 val extMode = when {
                     mode == Mode.NIGHT -> ExtensionMode.NIGHT
@@ -640,7 +647,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Snímková frekvence a stabilizace pro video. */
+    /** Největší podporovaná velikost vloženého náhledu do 320 px (null = kamera nepodporuje). */
+    private fun jpegThumbSize(front: Boolean): Size? = runCatching {
+        val cm = getSystemService(CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+        val facing = if (front) android.hardware.camera2.CameraCharacteristics.LENS_FACING_FRONT
+        else android.hardware.camera2.CameraCharacteristics.LENS_FACING_BACK
+        val id = cm.cameraIdList.firstOrNull {
+            cm.getCameraCharacteristics(it).get(android.hardware.camera2.CameraCharacteristics.LENS_FACING) == facing
+        } ?: return null
+        cm.getCameraCharacteristics(id).get(android.hardware.camera2.CameraCharacteristics.JPEG_AVAILABLE_THUMBNAIL_SIZES)
+            ?.filter { it.width in 1..320 && it.height > 0 }
+            ?.maxByOrNull { it.width * it.height }
+    }.getOrNull()
+
+        /** Snímková frekvence a stabilizace pro video. */
     private fun applyVideoOptions(ext: Camera2Interop.Extender<*>) {
         val c = caps
         val fps = prefs.getInt(KEY_FPS, 30)
