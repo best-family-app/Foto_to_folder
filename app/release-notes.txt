@@ -1,1 +1,1 @@
-Miniatura ve fotce má 512 × 384 px jako ve fotoaparátu Samsungu – ostré náhledy i ve velkých ikonách v PC.
+Noc, Portrét a HDR: po vyfocení se obraz zastaví a ukáže „Ukládám… %“, dokud se fotka neuloží; pak se náhled zase rozběhne. Během ukládání nejde omylem spustit další snímek.
