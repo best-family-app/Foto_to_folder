@@ -20,6 +20,7 @@ class RemoteSession(private val ctx: Context, private val cfg: ServerCfg) {
         const val NOW = 0
         const val NEXT = 1
         const val THUMB = 2
+        const val THUMB_FULL = 3   // miniatura z celé fotky (když nemá vložený náhled)
     }
 
     private val seq = AtomicLong()

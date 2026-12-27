@@ -1837,6 +1837,8 @@ class MainActivity : ComponentActivity() {
         val requested = HashSet<String>()
         val noThumb = HashSet<String>()                   // fotky bez vloženého náhledu (už nezkoušet)
         val thumbTries = HashMap<String, Int>()            // počet neúspěšných pokusů o miniaturu
+        // názvy souborů, které jsou právě na obrazovce (+ rezerva) – miniatury jen pro ně
+        val visibleNames = java.util.concurrent.atomic.AtomicReference<Set<String>>(emptySet())
         val thumbPx = dp(140)
         var viewerOpen = false                            // při prohlížení fotky miniatury čekají
         val wifi = run {
@@ -1878,11 +1880,24 @@ class MainActivity : ComponentActivity() {
             if (!loadThumbs || !isImage(e.name) || thumbs.get(key) != null || key in noThumb || !requested.add(key)) return
             val dir = path
             session.submit({ up2 ->
-                if (key !in wanted || viewerOpen) { requested.remove(key); return@submit }
+                if (e.name !in visibleNames.get() || viewerOpen) { runOnUiThread { requested.remove(key) }; return@submit }
                 // už stažená fotka → miniatura z ní; jinak jen začátek souboru s vloženým náhledem (~72 kB)
                 val cached = RemoteCache.cachedFile(this, cfg, dir, e)
                 val b = if (cached != null) MediaLoader.loadThumb(this, Uri.fromFile(cached), false, thumbPx)
                 else exifThumb(up2.head(dir, e.name, 72 * 1024))
+                if (b == null && cached == null) {
+                    // fotka nemá vložený náhled → stáhnout celou (až po ostatních miniaturách, jen co je vidět)
+                    session.submit({ up3 ->
+                        if (e.name !in visibleNames.get() || viewerOpen) { runOnUiThread { requested.remove(key) }; return@submit }
+                        val f = RemoteCache.fetch(this, cfg, dir, e, up3)
+                        val b2 = MediaLoader.loadThumb(this, Uri.fromFile(f), false, thumbPx)
+                        runOnUiThread {
+                            if (b2 != null) thumbs.put(key, b2) else noThumb += key
+                            adapter.notifyDataSetChanged()
+                        }
+                    }, RemoteSession.THUMB_FULL) { runOnUiThread { requested.remove(key) } }
+                    return@submit
+                }
                 runOnUiThread {
                     if (b != null) thumbs.put(key, b) else noThumb += key
                     adapter.notifyDataSetChanged()
@@ -1936,6 +1951,18 @@ class MainActivity : ComponentActivity() {
             }
         }
         grid.adapter = adapter
+        fun updateVisible() {
+            val first = (grid.firstVisiblePosition - 6).coerceAtLeast(0)
+            val last = (grid.lastVisiblePosition + 9).coerceAtMost(entries.size - 1)
+            visibleNames.set(if (last >= first) (first..last).map { entries[it].name }.toHashSet() else emptySet())
+        }
+        grid.setOnScrollListener(object : android.widget.AbsListView.OnScrollListener {
+            override fun onScrollStateChanged(v: android.widget.AbsListView?, state: Int) {
+                updateVisible()
+                if (state == android.widget.AbsListView.OnScrollListener.SCROLL_STATE_IDLE) adapter.notifyDataSetChanged()
+            }
+            override fun onScroll(v: android.widget.AbsListView?, first: Int, count: Int, total: Int) = updateVisible()
+        })
 
         fun media() = entries.filter { !it.isDir && (isImage(it.name) || isVideo(it.name)) }
 
@@ -2079,6 +2106,8 @@ class MainActivity : ComponentActivity() {
                 runOnUiThread {
                     if (path != dir) return@runOnUiThread
                     entries.clear(); entries.addAll(l)
+                    // po vykreslení zjistit, co je vidět, a spustit miniatury
+                    grid.post { updateVisible(); adapter.notifyDataSetChanged() }
                     val n = l.count { !it.isDir }
                     status.text = when {
                         l.isEmpty() -> "Složka je prázdná."
