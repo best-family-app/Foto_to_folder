@@ -701,7 +701,28 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Zastaví kameru, dokud je dialog otevřený (ne během nahrávání videa). */
+    /** Nadpis okna s křížkem vpravo nahoře (zavření); napojí se v [pauseCamera]. */
+    private fun xTitle(t: String): View = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(24), dp(18), dp(10), dp(4))
+        addView(TextView(this@MainActivity).apply {
+            text = t; textSize = 22f; setTextColor(Color.WHITE)
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        })
+        addView(TextView(this@MainActivity).apply {
+            tag = "xclose"
+            contentDescription = "Zavřít"
+            setCompoundDrawables(Ui.icon(this@MainActivity, R.drawable.ic_close, Color.WHITE, 26), null, null, null)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            isClickable = true
+            isFocusable = true
+        })
+    }
+
     private fun AlertDialog.pauseCamera(onDismiss: (() -> Unit)? = null): AlertDialog {
+        window?.decorView?.findViewWithTag<View>("xclose")?.setOnClickListener { dismiss() }
         val paused = recording == null
         if (paused) {
             openDialogs++
@@ -1761,7 +1782,7 @@ class MainActivity : ComponentActivity() {
                     labels += (if (it == current) "● " else "○ ") + it + (if (gone) " (smazaná – při focení se vytvoří znovu)" else "")
                 }
                 AlertDialog.Builder(this)
-                    .setTitle("Kam ukládat")
+                    .setCustomTitle(xTitle("Kam ukládat"))
                     .setItems(labels.toTypedArray()) { _, i ->
                         when (i) {
                             0 -> {
@@ -1788,7 +1809,6 @@ class MainActivity : ComponentActivity() {
                             else -> setSub(names[i - 2])
                         }
                     }
-                    .setNegativeButton("Zavřít", null)
                     .show()
                     .pauseCamera()
             }
@@ -1849,6 +1869,7 @@ class MainActivity : ComponentActivity() {
         }
         lateinit var adapter: android.widget.BaseAdapter
         lateinit var load: () -> Unit
+        var upStateListener: ((Boolean) -> Unit)? = null
 
         fun requestThumb(e: RemoteEntry) {
             val key = path + "/" + e.name
@@ -2035,6 +2056,7 @@ class MainActivity : ComponentActivity() {
             val root = if (orig.proto == Proto.SMB) "\\\\${orig.host}\\${orig.share}" else orig.host
             crumb.text = (listOf(root) + baseSegs + path.split('/').filter { it.isNotEmpty() }).joinToString(" › ")
             up.visibility = if (path.isNotEmpty() || (canGoAbove && baseSegs.isNotEmpty())) View.VISIBLE else View.INVISIBLE
+            upStateListener?.invoke(up.visibility == View.VISIBLE)
             status.text = "Načítám…"
             entries.clear(); wanted.clear(); requested.clear()
             adapter.notifyDataSetChanged()
@@ -2084,19 +2106,31 @@ class MainActivity : ComponentActivity() {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(20), 0, dp(12), dp(4))
-                addView(crumb); addView(up)
+                addView(crumb)
             })
             addView(status)
             val gridH = (resources.displayMetrics.heightPixels * 0.62f).toInt()
             addView(grid, LinearLayout.LayoutParams(-1, gridH))
         }
         val bdlg = AlertDialog.Builder(this)
-            .setTitle("Na serveru")
+            .setCustomTitle(xTitle("Na serveru"))
             .setView(box)
-            .setNegativeButton("Zavřít", null)
+            .setPositiveButton("← Zpět", null)
             .setNeutralButton("Smazat paměť", null)
             .show()
             .pauseCamera { session.close() }
+        // Zpět o úroveň výš (okno nezavírá); ve výchozí složce neaktivní
+        val backBtn = bdlg.getButton(AlertDialog.BUTTON_POSITIVE)
+        backBtn.setOnClickListener { up.performClick() }
+        backBtn.isEnabled = up.visibility == View.VISIBLE
+        upStateListener = { on -> backBtn.isEnabled = on }
+        // systémové gesto zpět: o složku výš, nejvýš zavře okno
+        bdlg.setOnKeyListener { _, code, ev ->
+            if (code == KeyEvent.KEYCODE_BACK && ev.action == KeyEvent.ACTION_UP) {
+                if (up.visibility == View.VISIBLE) up.performClick() else bdlg.dismiss()
+                true
+            } else code == KeyEvent.KEYCODE_BACK
+        }
         // mezipaměť stažených fotek – pro měření skutečné rychlosti stahování
         bdlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
             RemoteCache.clear(this)
@@ -2122,7 +2156,7 @@ class MainActivity : ComponentActivity() {
                 val labels = mutableListOf("➕ Nová podsložka…", "Hlavní složka (${treeDir()?.name ?: "složka"})")
                 names.forEach { labels += it }
                 AlertDialog.Builder(this)
-                    .setTitle(if (count == 1) "Přesunout do" else "Přesunout $count souborů do")
+                    .setCustomTitle(xTitle(if (count == 1) "Přesunout do" else "Přesunout $count souborů do"))
                     .setItems(labels.toTypedArray()) { _, i ->
                         when (i) {
                             0 -> {
@@ -3081,10 +3115,9 @@ class MainActivity : ComponentActivity() {
         }
 
         val dlg = AlertDialog.Builder(this)
-            .setTitle("Fotky")
+            .setCustomTitle(xTitle("Fotky"))
             .setView(box)
             .setPositiveButton(if (target == null) "Nastavit server…" else "Odeslat vše", null)
-            .setNegativeButton("Zavřít", null)
             .show()
             .pauseCamera {
                 SyncStore.changed.removeObserver(obsChanged)
@@ -3310,9 +3343,8 @@ class MainActivity : ComponentActivity() {
         row(R.drawable.ic_info, "O aplikaci", { "Foto do složky ${versionName()} · aktualizace" }) { showAbout() }
 
         val dlg = AlertDialog.Builder(this)
-            .setTitle("Nastavení")
+            .setCustomTitle(xTitle("Nastavení"))
             .setView(ScrollView(this).apply { addView(list) })
-            .setNegativeButton("Zavřít", null)
             .show()
             .pauseCamera()
         // po návratu z kategorie nebo serverů obnovit souhrny
@@ -3327,7 +3359,7 @@ class MainActivity : ComponentActivity() {
         }
         val save = build(box)
         AlertDialog.Builder(this)
-            .setTitle(title)
+            .setCustomTitle(xTitle(title))
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Hotovo", null)
             .show()
@@ -3845,9 +3877,8 @@ class MainActivity : ComponentActivity() {
         updListener = { render() }
         render()
         AlertDialog.Builder(this)
-            .setTitle("O aplikaci")
+            .setCustomTitle(xTitle("O aplikaci"))
             .setView(ScrollView(this).apply { addView(box) })
-            .setPositiveButton("Zavřít", null)
             .show()
             .pauseCamera { updListener = null }
     }
@@ -3862,7 +3893,7 @@ class MainActivity : ComponentActivity() {
         val activeId = ServerSettings.active(this)?.id
         val labels = list.map { (if (it.id == activeId) "● " else "○ ") + it.title + "\n   " + it.proto.name + " · " + it.display }
         AlertDialog.Builder(this)
-            .setTitle("Servery (● = aktivní)")
+            .setCustomTitle(xTitle("Servery (● = aktivní)"))
             .setItems(labels.toTypedArray()) { _, i ->
                 val c = list[i]
                 AlertDialog.Builder(this)
@@ -3879,7 +3910,6 @@ class MainActivity : ComponentActivity() {
                     .pauseCamera()
             }
             .setPositiveButton("Přidat server…") { _, _ -> editServer(null) }
-            .setNegativeButton("Zavřít", null)
             .show()
             .pauseCamera()
     }
@@ -4022,11 +4052,10 @@ class MainActivity : ComponentActivity() {
         }
 
         val dlg = AlertDialog.Builder(this)
-            .setTitle(if (existing == null) "Nový server" else "Upravit server")
+            .setCustomTitle(xTitle(if (existing == null) "Nový server" else "Upravit server"))
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Uložit", null)
             .setNeutralButton("Vyzkoušet", null)
-            .setNegativeButton("Zrušit", null)
             .show()
             .pauseCamera()
 
