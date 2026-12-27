@@ -1867,6 +1867,8 @@ class MainActivity : ComponentActivity() {
         val requested = HashSet<String>()
         val noThumb = HashSet<String>()                   // fotky bez vloženého náhledu (už nezkoušet)
         val thumbTries = HashMap<String, Int>()            // počet neúspěšných pokusů o miniaturu
+        // fotky a videa ve složce v telefonu (název|velikost) – stejný soubor na serveru dostane miniaturu z telefonu
+        val localIndex = java.util.concurrent.atomic.AtomicReference<Map<String, SyncStore.Item>>(emptyMap())
         // názvy souborů, které jsou právě na obrazovce (+ rezerva) – miniatury jen pro ně
         val visibleNames = java.util.concurrent.atomic.AtomicReference<Set<String>>(emptySet())
         val thumbPx = dp(140)
@@ -1914,7 +1916,20 @@ class MainActivity : ComponentActivity() {
 
         fun requestThumb(e: RemoteEntry) {
             val key = path + "/" + e.name
-            if (!loadThumbs || !isImage(e.name) || thumbs.get(key) != null || key in noThumb || !requested.add(key)) return
+            if (thumbs.get(key) != null) return
+            // stejný soubor je i v telefonu → miniatura z něj, bez stahování
+            localIndex.get()["${e.name}|${e.size}"]?.let { li ->
+                if (!requested.add(key)) return
+                thumbExecutor.execute {
+                    val b = runCatching { MediaLoader.loadThumb(this, li.uri, li.isVideo, thumbPx) }.getOrNull()
+                    runOnUiThread {
+                        if (b != null) { thumbs.put(key, b); noThumb -= key } else requested.remove(key)
+                        adapter.notifyDataSetChanged()
+                    }
+                }
+                return
+            }
+            if (!loadThumbs || !isImage(e.name) || key in noThumb || !requested.add(key)) return
             val dir = path
             session.submit({ up2 ->
                 if (e.name !in visibleNames.get() || viewerOpen) { runOnUiThread { requested.remove(key) }; return@submit }
@@ -1978,6 +1993,15 @@ class MainActivity : ComponentActivity() {
             }
         }
         grid.adapter = adapter
+        // index fotek v telefonu (načte se jednou na pozadí)
+        ioExecutor.execute {
+            val m = runCatching { SyncStore.scan(this, SyncStore.LOCAL).associateBy { "${it.name}|${it.size}" } }.getOrDefault(emptyMap())
+            localIndex.set(m)
+            runOnUiThread {
+                noThumb.clear(); requested.clear()
+                adapter.notifyDataSetChanged()
+            }
+        }
         fun updateVisible() {
             val first = (grid.firstVisiblePosition - 6).coerceAtLeast(0)
             val last = (grid.lastVisiblePosition + 9).coerceAtMost(entries.size - 1)
