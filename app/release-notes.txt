@@ -1,1 +1,1 @@
-Na serveru: miniatury i u fotek bez vloženého náhledu (stáhne se celá fotka, jen pro to, co je na obrazovce).
+Na serveru bez tlačítka Smazat paměť (mezipaměť se obnovuje a maže sama); ruční vymazání je v O aplikaci.
