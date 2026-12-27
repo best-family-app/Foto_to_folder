@@ -1850,7 +1850,7 @@ class MainActivity : ComponentActivity() {
                     if (b != null) thumbs.put(key, b)
                     adapter.notifyDataSetChanged()
                 }
-            }) { requested.remove(key) }
+            }, RemoteSession.THUMB) { requested.remove(key) }
         }
 
         adapter = object : android.widget.BaseAdapter() {
@@ -1930,11 +1930,14 @@ class MainActivity : ComponentActivity() {
             root.addView(close, android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
             val maxDim = maxOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
 
-            fun fetchFull(e: RemoteEntry, done: (Bitmap?) -> Unit) {
+            var onProgress: ((String, Int) -> Unit)? = null
+            fun fetchFull(e: RemoteEntry, prio: Int, done: (Bitmap?) -> Unit) {
                 full.get(e.name)?.let { done(it); return }
                 if (!loading.add(e.name)) return
                 session.submit({ up2 ->
-                    val (f, ms) = RemoteCache.fetchMeasured(this, cfg, dir, e, up2)
+                    val (f, ms) = RemoteCache.fetchMeasured(this, cfg, dir, e, up2) { p ->
+                        runOnUiThread { onProgress?.invoke(e.name, p) }
+                    }
                     val t1 = System.currentTimeMillis()
                     val b = MediaLoader.loadImage(this, Uri.fromFile(f), maxDim)
                     val dec = System.currentTimeMillis() - t1
@@ -1948,7 +1951,7 @@ class MainActivity : ComponentActivity() {
                         if (b != null) full.put(e.name, b)
                         done(b)
                     }
-                }) { runOnUiThread { loading.remove(e.name); done(null) } }
+                }, prio) { runOnUiThread { loading.remove(e.name); done(null) } }
             }
 
             fun show() {
@@ -1969,7 +1972,9 @@ class MainActivity : ComponentActivity() {
                     thumbs.get(dir + "/" + e.name)?.let { img.setImageBitmap(it) }
                     title.append("  · načítám…")
                     val shown = e.name
-                    fetchFull(e) { b ->
+                    val base = "${idx + 1} / ${list.size}   ${e.name}\n${fmtSize(e.size)}"
+                    onProgress = { name, p -> if (name == shown && list.getOrNull(idx)?.name == shown) title.text = "$base  · načítám $p %" }
+                    fetchFull(e, RemoteSession.NOW) { b ->
                         if (list.getOrNull(idx)?.name == shown) {
                             if (b != null) img.setImageBitmap(b)
                             title.text = "${idx + 1} / ${list.size}   ${e.name}\n${fmtSize(e.size)}" +
@@ -1978,8 +1983,9 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 // další a předchozí fotku stáhnout předem → plynulé švihání
-                list.getOrNull(idx + 1)?.takeIf { isImage(it.name) }?.let { fetchFull(it) {} }
-                list.getOrNull(idx - 1)?.takeIf { isImage(it.name) }?.let { fetchFull(it) {} }
+                // sousední fotky až po aktuální (nižší priorita)
+                list.getOrNull(idx - 1)?.takeIf { isImage(it.name) }?.let { fetchFull(it, RemoteSession.NEXT) {} }
+                list.getOrNull(idx + 1)?.takeIf { isImage(it.name) }?.let { fetchFull(it, RemoteSession.NEXT) {} }
             }
             img.onSwipe = { d -> val n = idx + d; if (n in list.indices) { idx = n; show() } }
             img.onTap = { list.getOrNull(idx)?.takeIf { isVideo(it.name) }?.let { openVideo(it) } }

@@ -3,24 +3,33 @@ package cz.cermak.fotodoslozky
 import android.content.Context
 import java.io.File
 import java.io.IOException
-import java.util.concurrent.LinkedBlockingDeque
+import java.util.concurrent.PriorityBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Jedno otevřené spojení se serverem pro prohlížení (jen čtení).
  * Úkoly běží postupně na vlastním vlákně; spojení se drží, dokud přicházejí úkoly (max. 30 s nečinnosti).
- * Novější úkoly mají přednost (aktuálně zobrazená fotka se načte dřív než starší požadavky).
+ * Pořadí: [NOW] (právě zobrazená fotka, výpis složky) → [NEXT] (předem stahovaná sousední fotka)
+ * → [THUMB] (miniatury); v rámci stejné priority mají přednost novější úkoly.
  */
 class RemoteSession(private val ctx: Context, private val cfg: ServerCfg) {
-    private class Task(val run: (Uploader) -> Unit, val fail: (Exception) -> Unit)
+    private class Task(val run: (Uploader) -> Unit, val fail: (Exception) -> Unit, val prio: Int, val seq: Long)
 
-    private val queue = LinkedBlockingDeque<Task>()
+    companion object {
+        const val NOW = 0
+        const val NEXT = 1
+        const val THUMB = 2
+    }
+
+    private val seq = AtomicLong()
+    private val queue = PriorityBlockingQueue<Task>(32, compareBy<Task> { it.prio }.thenByDescending { it.seq })
     @Volatile private var closed = false
     private var thread: Thread? = null
 
-    fun submit(run: (Uploader) -> Unit, fail: (Exception) -> Unit = {}) {
+    fun submit(run: (Uploader) -> Unit, prio: Int = NOW, fail: (Exception) -> Unit = {}) {
         if (closed) return
-        queue.putFirst(Task(run, fail))
+        queue.put(Task(run, fail, prio, seq.incrementAndGet()))
         ensureThread()
     }
 
@@ -33,7 +42,7 @@ class RemoteSession(private val ctx: Context, private val cfg: ServerCfg) {
     private fun loop() {
         Transfer.quiet.set(true)   // tlačítko Zastavit odesílání se tohoto spojení netýká
         while (!closed) {
-            var current: Task? = queue.pollFirst(30, TimeUnit.SECONDS) ?: return
+            var current: Task? = queue.poll(30, TimeUnit.SECONDS) ?: return
             try {
                 Transfer.open(ctx, cfg) { up ->
                     while (current != null && !closed) {
@@ -49,7 +58,7 @@ class RemoteSession(private val ctx: Context, private val cfg: ServerCfg) {
                             current = null
                             t.fail(e)
                         }
-                        current = queue.pollFirst(30, TimeUnit.SECONDS)
+                        current = queue.poll(30, TimeUnit.SECONDS)
                     }
                 }
             } catch (e: Exception) {
@@ -72,10 +81,13 @@ object RemoteCache {
     private fun dir(ctx: Context) = File(ctx.cacheDir, "remote").apply { mkdirs() }
 
     /** Jako [fetch], navíc vrací dobu stahování v ms (-1 = soubor byl v mezipaměti). */
-    fun fetchMeasured(ctx: Context, cfg: ServerCfg, subDir: String, e: RemoteEntry, up: Uploader): Pair<File, Long> {
+    fun fetchMeasured(
+        ctx: Context, cfg: ServerCfg, subDir: String, e: RemoteEntry, up: Uploader,
+        progress: ((Int) -> Unit)? = null
+    ): Pair<File, Long> {
         val t0 = System.currentTimeMillis()
         val cached = file(ctx, cfg, subDir, e).let { it.exists() && it.length() > 0 }
-        val f = fetch(ctx, cfg, subDir, e, up)
+        val f = fetch(ctx, cfg, subDir, e, up, progress)
         return f to (if (cached) -1L else System.currentTimeMillis() - t0)
     }
 
@@ -85,7 +97,7 @@ object RemoteCache {
     }
 
     /** Vrátí soubor z mezipaměti, nebo ho stáhne. Volat jen z vlákna [RemoteSession]. */
-    fun fetch(ctx: Context, cfg: ServerCfg, subDir: String, e: RemoteEntry, up: Uploader): File {
+    fun fetch(ctx: Context, cfg: ServerCfg, subDir: String, e: RemoteEntry, up: Uploader, progress: ((Int) -> Unit)? = null): File {
         val key = (cfg.id + "|" + subDir + "|" + e.name + "|" + e.size + "|" + e.modified).hashCode().toUInt().toString(16)
         val ext = e.name.substringAfterLast('.', "bin")
         val f = File(dir(ctx), "$key.$ext")
@@ -95,7 +107,21 @@ object RemoteCache {
         }
         val tmp = File(dir(ctx), "$key.part")
         try {
-            tmp.outputStream().buffered(256 * 1024).use { up.download(subDir, e.name, it) }
+            tmp.outputStream().buffered(256 * 1024).use { raw ->
+                val out = if (progress == null || e.size <= 0) raw else object : java.io.FilterOutputStream(raw) {
+                    var n = 0L
+                    var last = -1
+                    override fun write(b: ByteArray, off: Int, len: Int) {
+                        out.write(b, off, len)
+                        n += len
+                        val p = (n * 100 / e.size).toInt().coerceIn(0, 100)
+                        if (p / 5 != last / 5) { last = p; progress?.invoke(p) }
+                    }
+                    override fun write(b: Int) { out.write(b); n++ }
+                }
+                up.download(subDir, e.name, out)
+                out.flush()
+            }
             if (!tmp.renameTo(f)) throw IOException("Uložení do mezipaměti selhalo")
         } finally {
             tmp.delete()
