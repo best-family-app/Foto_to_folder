@@ -1711,7 +1711,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun subName(): String {
-        val custom = prefs.getString(KEY_SUB, "")!!.trim().safe()
+        val custom = prefs.getString(KEY_SUB, "")!!.split('/').map { it.trim().safe() }.filter { it.isNotEmpty() }.joinToString("/")
         val byDate = prefs.getBoolean(KEY_BY_DATE, false)
         val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         return listOf(custom, if (byDate) date else "").filter { it.isNotEmpty() }.joinToString("/")
@@ -1798,7 +1798,7 @@ class MainActivity : ComponentActivity() {
                 val names = (recent + (existing ?: emptyList()).sortedBy { it.lowercase() }).distinct()
                 val labels = mutableListOf("➕ Nová podsložka…", (if (current.isEmpty()) "● " else "○ ") + "Bez podsložky (přímo do ${treeDir()?.name ?: "složky"})")
                 names.forEach {
-                    val gone = existing != null && it == current && it !in existing
+                    val gone = existing != null && it == current && '/' !in it && it !in existing
                     labels += (if (it == current) "● " else "○ ") + it + (if (gone) " (smazaná – při focení se vytvoří znovu)" else "")
                 }
                 AlertDialog.Builder(this)
@@ -1836,7 +1836,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Prohlížení složek a fotek přímo na serveru (jen čte). */
-    private fun showServerBrowser(orig: ServerCfg) {
+    private fun showServerBrowser(orig: ServerCfg, onShoot: (() -> Unit)? = null) {
         if (!canSend()) return
         // výchozí složka = cesta z nastavení; jít lze i výš (ke kořeni serveru / sdílené složky)
         val baseSegs = Transfer.parts(orig.basePath).toMutableList()
@@ -1848,9 +1848,19 @@ class MainActivity : ComponentActivity() {
             else "$hp/" + (if (segs.isEmpty()) "." else segs.joinToString("/"))   // "." = kořen serveru
             return orig.copy(address = addr)
         }
-        var cfg = orig
+        // poslední procházené místo (pro každý server zvlášť) – otevře se příště
+        val kBase = "browseBase_${orig.id}"; val kPath = "browsePath_${orig.id}"; val kPhoto = "browsePhoto_${orig.id}"
+        val savedBase = prefs.getString(kBase, null)
+        if (savedBase != null && canGoAbove) {
+            val sb = Transfer.parts(savedBase)
+            // jen pokud je uložená složka nad / v rámci původní cesty (stejný server)
+            if (sb.size <= baseSegs.size && baseSegs.take(sb.size) == sb) { baseSegs.clear(); baseSegs.addAll(sb) }
+        }
+        var cfg = if (baseSegs == Transfer.parts(orig.basePath)) orig else cfgFor(baseSegs)
         var session = RemoteSession(this, cfg)
-        var path = ""                                     // relativně k aktuální výchozí složce
+        var path = if (savedBase != null) prefs.getString(kPath, "") ?: "" else ""   // relativně k aktuální výchozí složce
+        var highlight: String? = prefs.getString(kPhoto, null)   // naposledy otevřená fotka (zvýraznit)
+        var restoring = savedBase != null
         val entries = mutableListOf<RemoteEntry>()
         val thumbs = android.util.LruCache<String, Bitmap>(120)
         val wanted = HashSet<String>()                    // miniatury, které jsou právě vidět
@@ -1894,6 +1904,13 @@ class MainActivity : ComponentActivity() {
         lateinit var adapter: android.widget.BaseAdapter
         lateinit var load: () -> Unit
         var upStateListener: ((Boolean) -> Unit)? = null
+        var shootStateListener: (() -> Unit)? = null
+        /** Aktuální složka relativně ke složce z nastavení serveru; null = mimo ni (nad ní). */
+        fun relToServerBase(): String? {
+            val full = baseSegs + path.split('/').filter { it.isNotEmpty() }
+            val def = Transfer.parts(orig.basePath)
+            return if (full.size >= def.size && full.take(def.size) == def) full.drop(def.size).joinToString("/") else null
+        }
 
         fun requestThumb(e: RemoteEntry) {
             val key = path + "/" + e.name
@@ -1953,6 +1970,9 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 label.text = if (e.isDir) e.name else "${e.name}\n${fmtSize(e.size)}"
+                frame.foreground = if (!e.isDir && e.name == highlight) Ui.round(this@MainActivity, 0, 12, ACCENT).apply {
+                    setStroke(dp(3), ACCENT)
+                } else null
                 if (!e.isDir) { wanted += key; requestThumb(e) }
                 return frame
             }
@@ -2058,6 +2078,8 @@ class MainActivity : ComponentActivity() {
                 if (list.isEmpty()) { dlg.dismiss(); return }
                 idx = idx.coerceIn(0, list.size - 1)
                 val e = list[idx]
+                highlight = e.name
+                prefs.edit().putString(kPhoto, e.name).apply()
                 title.text = "${idx + 1} / ${list.size}   ${e.name}\n${fmtSize(e.size)}"
                 if (isVideo(e.name)) {
                     img.setImageDrawable(Ui.icon(this, R.drawable.ic_video, Color.WHITE, 64))
@@ -2113,7 +2135,9 @@ class MainActivity : ComponentActivity() {
             crumb.text = (listOf(root) + baseSegs + path.split('/').filter { it.isNotEmpty() }).joinToString(" › ")
             up.visibility = if (path.isNotEmpty() || (canGoAbove && baseSegs.isNotEmpty())) View.VISIBLE else View.INVISIBLE
             upStateListener?.invoke(up.visibility == View.VISIBLE)
+            shootStateListener?.invoke()
             status.text = "Načítám…"
+            prefs.edit().putString(kBase, baseSegs.joinToString("/")).putString(kPath, path).apply()
             entries.clear(); wanted.clear(); requested.clear(); thumbTries.clear()
             adapter.notifyDataSetChanged()
             val dir = path
@@ -2124,8 +2148,13 @@ class MainActivity : ComponentActivity() {
                 runOnUiThread {
                     if (path != dir) return@runOnUiThread
                     entries.clear(); entries.addAll(l)
-                    // po vykreslení zjistit, co je vidět, a spustit miniatury
-                    grid.post { updateVisible(); adapter.notifyDataSetChanged() }
+                    restoring = false
+                    // po vykreslení sjet na naposledy otevřenou fotku, zjistit, co je vidět, a spustit miniatury
+                    val hi = l.indexOfFirst { !it.isDir && it.name == highlight }
+                    grid.post {
+                        if (hi >= 0) grid.setSelection(hi)
+                        grid.post { updateVisible(); adapter.notifyDataSetChanged() }
+                    }
                     val n = l.count { !it.isDir }
                     status.text = when {
                         l.isEmpty() -> "Složka je prázdná."
@@ -2133,7 +2162,23 @@ class MainActivity : ComponentActivity() {
                     }
                     adapter.notifyDataSetChanged()
                 }
-            }) { e -> runOnUiThread { status.text = "Nepodařilo se načíst: ${e.message ?: e.javaClass.simpleName}" } }
+            }) { e ->
+                runOnUiThread {
+                    if (restoring) {
+                        // uložená složka už není dostupná → výchozí složka z nastavení
+                        restoring = false
+                        prefs.edit().remove(kBase).remove(kPath).remove(kPhoto).apply()
+                        highlight = null
+                        val def = Transfer.parts(orig.basePath)
+                        if (baseSegs != def) {
+                            baseSegs.clear(); baseSegs.addAll(def)
+                            session.close(); cfg = orig; session = RemoteSession(this, cfg)
+                        }
+                        path = ""
+                        load()
+                    } else status.text = "Nepodařilo se načíst: ${e.message ?: e.javaClass.simpleName}"
+                }
+            }
         }
 
         grid.setOnItemClickListener { _, _, pos, _ ->
@@ -2174,8 +2219,22 @@ class MainActivity : ComponentActivity() {
             .setCustomTitle(xTitle("Na serveru"))
             .setView(box)
             .setPositiveButton("← Zpět", null)
+            .setNeutralButton("Fotit sem", null)
             .show()
             .pauseCamera { session.close() }
+        // Fotit sem: fotky se budou ukládat do stejnojmenné podsložky a odešlou se přesně do této složky na serveru
+        val shootBtn = bdlg.getButton(AlertDialog.BUTTON_NEUTRAL)
+        shootStateListener = { shootBtn.isEnabled = relToServerBase() != null }
+        shootStateListener?.invoke()
+        shootBtn.setOnClickListener {
+            val rel = relToServerBase() ?: return@setOnClickListener
+            setSub(rel)
+            Toast.makeText(this,
+                if (rel.isEmpty()) "Fotky půjdou přímo do složky serveru" else "Fotky se budou ukládat do: $rel",
+                Toast.LENGTH_LONG).show()
+            bdlg.dismiss()
+            onShoot?.invoke()
+        }
         // Zpět o úroveň výš (okno nezavírá); ve výchozí složce neaktivní
         val backBtn = bdlg.getButton(AlertDialog.BUTTON_POSITIVE)
         backBtn.setOnClickListener { up.performClick() }
@@ -3253,7 +3312,7 @@ class MainActivity : ComponentActivity() {
         }
         tabTodo.setOnClickListener { switchTab(false) }
         tabSent.setOnClickListener { switchTab(true) }
-        tabServer.setOnClickListener { target?.let { showServerBrowser(it) } }
+        tabServer.setOnClickListener { target?.let { showServerBrowser(it) { dlg.dismiss() } } }
 
         obsRunning = androidx.lifecycle.Observer { busy ->
             updateMainBtn()
