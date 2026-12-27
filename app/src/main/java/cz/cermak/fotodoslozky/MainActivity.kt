@@ -189,6 +189,12 @@ class MainActivity : ComponentActivity() {
     private var hdrAvailable = false
     /** Portrét právě běží přes rozšíření telefonu (jinak softwarové rozmazání). */
     private var bokehActive = false
+    /** Snímek přes rozšíření Samsungu (noc / portrét / HDR) – ukládání trvá déle. */
+    private var extActive = false
+    /** Probíhá dlouhé ukládání: obraz je zastavený a další snímek nejde spustit. */
+    private var savingBusy = false
+    private lateinit var busyImage: android.widget.ImageView
+    private lateinit var busyText: TextView
     private var mode = Mode.PHOTO
     private val pro = ProState()
     private var proSel = -1
@@ -258,6 +264,23 @@ class MainActivity : ComponentActivity() {
         prefs = getSharedPreferences("nastaveni", MODE_PRIVATE)
 
         preview = findViewById(R.id.preview)
+        // zastavený obraz + „Ukládám… %“ při dlouhém ukládání (noc / portrét / HDR)
+        (preview.parent as android.widget.FrameLayout).let { root ->
+            busyImage = android.widget.ImageView(this).apply {
+                scaleType = android.widget.ImageView.ScaleType.FIT_XY
+                visibility = View.GONE
+            }
+            busyText = TextView(this).apply {
+                setTextColor(Color.WHITE); textSize = 18f
+                gravity = Gravity.CENTER
+                setBackgroundColor(0x99000000.toInt())
+                setPadding(dp(20), dp(12), dp(20), dp(12))
+                visibility = View.GONE
+            }
+            val at = root.indexOfChild(preview) + 1
+            root.addView(busyImage, at, android.widget.FrameLayout.LayoutParams(-1, -1))
+            root.addView(busyText, at + 1, android.widget.FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        }
         grid = findViewById(R.id.grid)
         level = findViewById(R.id.level)
         focusRing = findViewById(R.id.focus_ring)
@@ -520,6 +543,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startCamera() {
+        hideBusy()
         if (openDialogs > 0) return   // spustí se po zavření dialogu
         val future = ProcessCameraProvider.getInstance(this)
         future.addListener({
@@ -639,6 +663,7 @@ class MainActivity : ComponentActivity() {
                 camera = cam ?: provider.bindToLifecycle(this, selector, pv, ic)
                 imageCapture = ic
                 bokehActive = extMode == ExtensionMode.BOKEH
+                extActive = extMode != null
             }
             afterBind()
         } catch (e: Exception) {
@@ -1469,8 +1494,26 @@ class MainActivity : ComponentActivity() {
 
     // ---------- focení ----------
 
+    /** Zastaví obraz (poslední snímek náhledu) a ukáže text; náhled se rozběhne v [hideBusy]. */
+    private fun showBusy(text: String) {
+        savingBusy = true
+        busyImage.setImageBitmap(runCatching { preview.bitmap }.getOrNull())
+        busyImage.visibility = View.VISIBLE
+        busyText.text = text
+        busyText.visibility = View.VISIBLE
+    }
+
+    private fun hideBusy() {
+        if (!::busyImage.isInitialized) return
+        savingBusy = false
+        busyImage.visibility = View.GONE
+        busyImage.setImageDrawable(null)
+        busyText.visibility = View.GONE
+    }
+
     private fun takePhoto() {
         val ic = imageCapture ?: return
+        if (savingBusy) return
         val tree = treeDir()
         if (tree == null) {
             Toast.makeText(this, "Nejdřív vyber složku", Toast.LENGTH_SHORT).show()
@@ -1496,10 +1539,16 @@ class MainActivity : ComponentActivity() {
             return
         }
 
+        val longSave = extActive
+        if (longSave) showBusy("Ukládám…")
         // fotka nejdřív do paměti, vloží se do ní náhled (EXIF) a do složky se zapíše jednou
         val buf = java.io.ByteArrayOutputStream(6 * 1024 * 1024)
         val opts = ImageCapture.OutputFileOptions.Builder(buf).build()
         ic.takePicture(opts, ioExecutor, object : ImageCapture.OnImageSavedCallback {
+            override fun onCaptureProcessProgressed(progress: Int) {
+                if (longSave) runOnUiThread { if (savingBusy) busyText.text = "Ukládám… $progress %" }
+            }
+
             override fun onImageSaved(res: ImageCapture.OutputFileResults) {
                 val written = runCatching {
                     val data = JpegThumb.add(buf.toByteArray())
@@ -1509,6 +1558,7 @@ class MainActivity : ComponentActivity() {
                 if (written.isFailure) {
                     runCatching { target.delete() }
                     runOnUiThread {
+                        if (longSave) hideBusy()
                         pending.decrementAndGet()
                         updateCount()
                         lastText.text = "Neuloženo: ${written.exceptionOrNull()?.message}. Zkus znovu vybrat složku v Nastavení."
@@ -1516,6 +1566,7 @@ class MainActivity : ComponentActivity() {
                     return
                 }
                 runOnUiThread {
+                    if (longSave) hideBusy()
                     pending.decrementAndGet()
                     shots++
                     updateCount()
@@ -1528,6 +1579,7 @@ class MainActivity : ComponentActivity() {
             override fun onError(e: ImageCaptureException) {
                 runCatching { target.delete() }
                 runOnUiThread {
+                    if (longSave) hideBusy()
                     pending.decrementAndGet()
                     updateCount()
                     lastText.text = "Chyba při focení: ${e.message}"
@@ -1539,6 +1591,7 @@ class MainActivity : ComponentActivity() {
     /** Portrét bez podpory telefonu: vyfotit do paměti, rozmazat pozadí (ML Kit) a uložit. */
     private fun takePortraitSoftware() {
         val ic = imageCapture ?: return
+        if (savingBusy) return
         val tree = treeDir()
         if (tree == null) {
             Toast.makeText(this, "Nejdřív vyber složku", Toast.LENGTH_SHORT).show()
@@ -1559,6 +1612,7 @@ class MainActivity : ComponentActivity() {
         pending.incrementAndGet()
         updateCount()
         lastText.text = "Portrét: zpracovávám…"
+        showBusy("Ukládám…")
         val strength = prefs.getInt(KEY_BLUR, 3)
         val quality = prefs.getInt(KEY_JPEG, 95)
 
@@ -1593,6 +1647,7 @@ class MainActivity : ComponentActivity() {
                     msg = "Chyba portrétu: ${e.message ?: e.javaClass.simpleName}"
                 }
                 runOnUiThread {
+                    hideBusy()
                     pending.decrementAndGet()
                     if (ok) {
                         shots++
@@ -1607,6 +1662,7 @@ class MainActivity : ComponentActivity() {
             override fun onError(e: ImageCaptureException) {
                 runCatching { target.delete() }
                 runOnUiThread {
+                    hideBusy()
                     pending.decrementAndGet()
                     updateCount()
                     lastText.text = "Chyba při focení: ${e.message}"
