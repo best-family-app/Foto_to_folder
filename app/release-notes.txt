@@ -1,1 +1,1 @@
-Na serveru: lze jít i nad složku z nastavení (ke kořeni serveru), tlačítko Smazat paměť pro měření rychlosti stahování.
+Na serveru: spojení se po přechodu o úroveň výš a po zavření hned uzavře (limit počtu připojení na FTP).
