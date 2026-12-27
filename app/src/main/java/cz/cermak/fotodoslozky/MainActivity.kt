@@ -1915,6 +1915,7 @@ class MainActivity : ComponentActivity() {
             val dir = path
             val full = android.util.LruCache<String, Bitmap>(3)
             val loading = HashSet<String>()
+            val stats = HashMap<String, String>()        // měření: rychlost stahování a zpracování
             val dlg = android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
             val root = android.widget.FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
             val img = ZoomImageView(this)
@@ -1933,8 +1934,15 @@ class MainActivity : ComponentActivity() {
                 full.get(e.name)?.let { done(it); return }
                 if (!loading.add(e.name)) return
                 session.submit({ up2 ->
-                    val f = RemoteCache.fetch(this, cfg, dir, e, up2)
+                    val (f, ms) = RemoteCache.fetchMeasured(this, cfg, dir, e, up2)
+                    val t1 = System.currentTimeMillis()
                     val b = MediaLoader.loadImage(this, Uri.fromFile(f), maxDim)
+                    val dec = System.currentTimeMillis() - t1
+                    val cs = java.util.Locale("cs", "CZ")
+                    stats[e.name] = if (ms < 0) "z paměti · zpracování ${String.format(cs, "%.1f", dec / 1000.0)} s"
+                    else "staženo ${fmtSize(f.length())} za ${String.format(cs, "%.1f", ms / 1000.0)} s " +
+                        "(${String.format(cs, "%.1f", f.length() / 1e6 / (ms.coerceAtLeast(1) / 1000.0))} MB/s) · " +
+                        "zpracování ${String.format(cs, "%.1f", dec / 1000.0)} s"
                     runOnUiThread {
                         loading.remove(e.name)
                         if (b != null) full.put(e.name, b)
@@ -1954,14 +1962,18 @@ class MainActivity : ComponentActivity() {
                     return
                 }
                 val ready = full.get(e.name)
-                if (ready != null) img.setImageBitmap(ready) else {
+                if (ready != null) {
+                    img.setImageBitmap(ready)
+                    stats[e.name]?.let { title.append("\n$it") }
+                } else {
                     thumbs.get(dir + "/" + e.name)?.let { img.setImageBitmap(it) }
                     title.append("  · načítám…")
                     val shown = e.name
                     fetchFull(e) { b ->
                         if (list.getOrNull(idx)?.name == shown) {
                             if (b != null) img.setImageBitmap(b)
-                            title.text = "${idx + 1} / ${list.size}   ${e.name}\n${fmtSize(e.size)}" + (if (b == null) "  · nepodařilo se načíst" else "")
+                            title.text = "${idx + 1} / ${list.size}   ${e.name}\n${fmtSize(e.size)}" +
+                                (if (b == null) "  · nepodařilo se načíst" else stats[e.name]?.let { "\n$it" } ?: "")
                         }
                     }
                 }

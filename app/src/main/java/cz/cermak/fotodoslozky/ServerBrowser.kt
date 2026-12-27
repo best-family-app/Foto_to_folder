@@ -71,6 +71,19 @@ object RemoteCache {
 
     private fun dir(ctx: Context) = File(ctx.cacheDir, "remote").apply { mkdirs() }
 
+    /** Jako [fetch], navíc vrací dobu stahování v ms (-1 = soubor byl v mezipaměti). */
+    fun fetchMeasured(ctx: Context, cfg: ServerCfg, subDir: String, e: RemoteEntry, up: Uploader): Pair<File, Long> {
+        val t0 = System.currentTimeMillis()
+        val cached = file(ctx, cfg, subDir, e).let { it.exists() && it.length() > 0 }
+        val f = fetch(ctx, cfg, subDir, e, up)
+        return f to (if (cached) -1L else System.currentTimeMillis() - t0)
+    }
+
+    private fun file(ctx: Context, cfg: ServerCfg, subDir: String, e: RemoteEntry): File {
+        val key = (cfg.id + "|" + subDir + "|" + e.name + "|" + e.size + "|" + e.modified).hashCode().toUInt().toString(16)
+        return File(dir(ctx), key + "." + e.name.substringAfterLast('.', "bin"))
+    }
+
     /** Vrátí soubor z mezipaměti, nebo ho stáhne. Volat jen z vlákna [RemoteSession]. */
     fun fetch(ctx: Context, cfg: ServerCfg, subDir: String, e: RemoteEntry, up: Uploader): File {
         val key = (cfg.id + "|" + subDir + "|" + e.name + "|" + e.size + "|" + e.modified).hashCode().toUInt().toString(16)
