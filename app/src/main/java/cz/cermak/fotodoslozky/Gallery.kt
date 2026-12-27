@@ -36,6 +36,12 @@ class ZoomImageView(context: Context) : ImageView(context) {
 
     private val m = Matrix()
     private var zoom = 1f
+    // švihnutí: rychlé (fling) i pomalé přetažení přes čtvrtinu šířky – jako běžné galerie
+    private var downX = 0f
+    private var downY = 0f
+    private var multiTouch = false
+    private var swiped = false
+    private var dragged = 0f
 
     init {
         scaleType = ScaleType.MATRIX
@@ -103,12 +109,18 @@ class ZoomImageView(context: Context) : ImageView(context) {
             if (zoom > 1.01f) {
                 m.postTranslate(-dx, -dy)
                 clamp()
+            } else if (!multiTouch) {
+                // fotka jde za prstem do strany
+                m.postTranslate(-dx, 0f)
+                dragged -= dx
+                imageMatrix = m
             }
             return true
         }
 
         override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
-            if (zoom <= 1.01f && abs(vx) > abs(vy) && abs(vx) > 600) {
+            if (zoom <= 1.01f && !multiTouch && abs(vx) > abs(vy) && abs(vx) > 600) {
+                swiped = true
                 onSwipe?.invoke(if (vx < 0) 1 else -1)
                 return true
             }
@@ -131,8 +143,27 @@ class ZoomImageView(context: Context) : ImageView(context) {
     })
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = event.x; downY = event.y
+                multiTouch = false; swiped = false; dragged = 0f
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> multiTouch = true
+        }
         scaler.onTouchEvent(event)
         if (!scaler.isInProgress) gestures.onTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            val dx = event.x - downX
+            val dy = event.y - downY
+            if (!swiped && zoom <= 1.01f && !multiTouch && event.actionMasked == MotionEvent.ACTION_UP &&
+                abs(dx) > width / 4f && abs(dx) > abs(dy) * 1.5f
+            ) {
+                swiped = true
+                onSwipe?.invoke(if (dx < 0) 1 else -1)
+            }
+            // bez přechodu na jinou fotku vrátit fotku na místo
+            if (zoom <= 1.01f && dragged != 0f) { dragged = 0f; fit() }
+        }
         return true
     }
 }
