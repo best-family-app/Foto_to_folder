@@ -1,1 +1,1 @@
-Na serveru: miniatury z vloženého náhledu fotky – stahuje se jen začátek souboru (asi 72 kB), mřížka se načte mnohem rychleji.
+Okna mají křížek vpravo nahoře místo tlačítka Zavřít. Na serveru: Zpět vpravo dole, systémové gesto zpět jde o složku výš.
