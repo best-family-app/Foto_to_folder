@@ -2077,7 +2077,8 @@ class MainActivity : ComponentActivity() {
                 gravity = Gravity.CENTER_VERTICAL
                 background = Ui.round(this@MainActivity, Ui.SURFACE2, 20)
                 setPadding(dp(4), dp(2), dp(4), dp(2))
-                addView(btnMove); addView(btnDel); addView(btnSkip); addView(btnSendSel)
+                // odeslání vybraných dělá hlavní tlačítko dole
+                addView(btnMove); addView(btnDel); addView(btnSkip)
             })
         }
 
@@ -2122,6 +2123,8 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        var mainBtnUpdater: () -> Unit = {}
+
         fun updateSelBar() {
             if (selected.isEmpty()) selecting = false
             selBar.visibility = if (selecting) View.VISIBLE else View.GONE
@@ -2130,7 +2133,8 @@ class MainActivity : ComponentActivity() {
             btnAll.text = if (selected.size == items.size && items.isNotEmpty()) "Zrušit výběr" else "Vybrat vše"
             val server = target != null
             btnSkip.visibility = if (server && !showSent) View.VISIBLE else View.GONE
-            btnSendSel.visibility = if (server) View.VISIBLE else View.GONE
+            btnSendSel.visibility = View.GONE
+            mainBtnUpdater()
             Ui.barButton(btnSendSel, R.drawable.ic_cloud, if (showSent) "Odeslat znovu" else "Odeslat", ACCENT)
             val sel = items.filter { it.uri.toString() in selected }
             val allSkipped = sel.isNotEmpty() && sel.all { it.skipped }
@@ -2140,14 +2144,19 @@ class MainActivity : ComponentActivity() {
 
         fun updateMainBtn() {
             val b = mainBtnRef ?: return
+            val sel = items.filter { it.uri.toString() in selected }
+            val selToSend = if (showSent) sel.size else sel.count { !it.skipped }
+            val all = items.count { !it.skipped }
             b.text = when {
                 target == null -> "Nastavit server…"
                 SyncStore.running.value == true -> "Zastavit odesílání"
+                selecting && sel.isNotEmpty() -> if (showSent) "Odeslat znovu ($selToSend)" else "Odeslat vybrané ($selToSend)"
                 showSent -> "Zkontrolovat server"
-                dirFilter != null -> "Odeslat složku"
-                else -> "Odeslat vše"
+                dirFilter != null -> "Odeslat složku ($all)"
+                else -> "Odeslat vše ($all)"
             }
         }
+        mainBtnUpdater = { updateMainBtn() }
 
         lateinit var refilter: () -> Unit
 
@@ -2782,6 +2791,20 @@ class MainActivity : ComponentActivity() {
                 SyncStore.stop(this)
                 return@setOnClickListener
             }
+            if (selecting && selected.isNotEmpty()) {
+                // jen vybrané (Neodesílat se přeskočí, v Odeslaných = odeslat znovu)
+                val sel = items.filter { it.uri.toString() in selected && (showSent || !it.skipped) }
+                if (sel.isEmpty()) {
+                    Toast.makeText(this, "Vybrané fotky jsou označené Neodesílat", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                if (sendItems(sel)) {
+                    selected.clear()
+                    updateSelBar()
+                    adapter.notifyDataSetChanged()
+                }
+                return@setOnClickListener
+            }
             if (showSent) {
                 val t = target!!
                 if (items.isEmpty() || !canSend()) return@setOnClickListener
@@ -2820,6 +2843,7 @@ class MainActivity : ComponentActivity() {
             }
             sendItems(toSend)
         }
+        updateMainBtn()
         fun switchTab(sent: Boolean) {
             if (showSent == sent) return
             showSent = sent
