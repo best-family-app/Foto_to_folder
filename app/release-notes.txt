@@ -1,1 +1,1 @@
-Vlastní zvuk závěrky a pípání (hlasitost: posuvník Oznámení + Hlasitost zvuků v nastavení). Blikání LED při odpočtu co nejkratší.
+Galerie: hlavní tlačítko odešle vybrané fotky („Odeslat vybrané (3)“), jinak vše s počtem. Lišta výběru bez tlačítka Odeslat.
