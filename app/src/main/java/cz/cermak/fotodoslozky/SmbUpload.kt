@@ -223,11 +223,21 @@ interface Uploader {
     fun upload(subDir: String, fileName: String, input: InputStream, mtime: Long = 0L): String
     /** Velikost souboru na serveru, null = neexistuje. Jen čte. */
     fun size(subDir: String, fileName: String): Long?
+    /** Obsah složky na serveru (jen čte). */
+    fun list(subDir: String): List<RemoteEntry>
+    /** Stáhne soubor ze serveru do [out] (jen čte). */
+    fun download(subDir: String, fileName: String, out: java.io.OutputStream)
     /** Vytvoří cílovou složku, zapíše a smaže zkušební soubor. */
     fun probe()
 }
 
+/** Položka ve složce na serveru. */
+data class RemoteEntry(val name: String, val isDir: Boolean, val size: Long, val modified: Long)
+
 object Transfer {
+
+    /** Spojení pro prohlížení serveru nesmí převzít tlačítko Zastavit odesílání. */
+    val quiet: ThreadLocal<Boolean> = ThreadLocal()
 
     /** Uzavře právě otevřené spojení (tlačítko Zastavit) – přeruší i zablokovaný přenos. */
     @Volatile
@@ -254,7 +264,7 @@ object Transfer {
                 Proto.SFTP -> Sftp.open(ctx, cfg, step, block)
             }
         } finally {
-            abortHook = null
+            if (quiet.get() != true) abortHook = null
         }
     }
 
@@ -292,7 +302,7 @@ object Smb {
 
     fun <T> open(cfg: ServerCfg, step: (String) -> Unit, block: (Uploader) -> T): T {
         return client().use { c ->
-            Transfer.abortHook = { c.close() }
+            if (Transfer.quiet.get() != true) Transfer.abortHook = { c.close() }
             step("Připojuji k ${cfg.host}…")
             c.connect(cfg.host, cfg.port).use { conn ->
                 step("Přihlašuji…")
@@ -345,6 +355,23 @@ object Smb {
             return "\\\\" + cfg.host + "\\" + cfg.share + "\\" + join(dir, finalName)
         }
 
+        override fun list(subDir: String): List<RemoteEntry> =
+            share.list(join(cfg.basePath, subDir)).filter { it.fileName != "." && it.fileName != ".." }.map {
+                RemoteEntry(
+                    it.fileName,
+                    (it.fileAttributes and 0x10L) != 0L,
+                    it.endOfFile,
+                    it.lastWriteTime.toEpochMillis()
+                )
+            }
+
+        override fun download(subDir: String, fileName: String, out: java.io.OutputStream) {
+            share.openFile(
+                join(cfg.basePath, subDir, fileName), setOf(AccessMask.GENERIC_READ), null,
+                SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN, null
+            ).use { f -> f.inputStream.use { it.copyTo(out, 1 shl 16) } }
+        }
+
         override fun size(subDir: String, fileName: String): Long? {
             val p = join(cfg.basePath, subDir, fileName)
             return try {
@@ -382,7 +409,7 @@ object Ftp {
         // velké bloky – výchozí 1 kB je výrazně pomalejší
         c.bufferSize = 256 * 1024
         c.setSendDataSocketBufferSize(256 * 1024)
-        Transfer.abortHook = { c.disconnect() }
+        if (Transfer.quiet.get() != true) Transfer.abortHook = { c.disconnect() }
         try {
             step("Připojuji k ${cfg.host}:${cfg.port}…")
             c.connect(cfg.host, cfg.port)
@@ -456,6 +483,19 @@ object Ftp {
             false
         }
 
+        override fun list(subDir: String): List<RemoteEntry> {
+            val dir = dirPath(subDir)
+            if (!c.changeWorkingDirectory(dir)) throw IOException("Složka $dir není dostupná: ${c.replyString.trim()}")
+            return c.listFiles().filterNotNull().filter { it.name != "." && it.name != ".." }.map {
+                RemoteEntry(it.name, it.isDirectory, it.size, it.timestamp?.timeInMillis ?: 0L)
+            }
+        }
+
+        override fun download(subDir: String, fileName: String, out: java.io.OutputStream) {
+            val path = dirPath(subDir).trimEnd('/') + "/" + fileName
+            if (!c.retrieveFile(path, out)) throw IOException("Stažení $fileName selhalo: ${c.replyString.trim()}")
+        }
+
         override fun size(subDir: String, fileName: String): Long? {
             val path = dirPath(subDir).trimEnd('/') + "/" + fileName
             return if (c.sendCommand("SIZE", path) == 213)
@@ -495,7 +535,7 @@ object Sftp {
             ): Array<String> = Array(prompt?.size ?: 0) { cfg.password }
         })
         session.timeout = 60_000
-        Transfer.abortHook = { session.disconnect() }
+        if (Transfer.quiet.get() != true) Transfer.abortHook = { session.disconnect() }
         try {
             step("Připojuji k ${cfg.host}:${cfg.port} a přihlašuji…")
             session.connect(20_000)
@@ -556,6 +596,18 @@ object Sftp {
             ch.rename(tmp, "$dir/$finalName")
             if (mtime > 0) runCatching { ch.setMtime("$dir/$finalName", (mtime / 1000).toInt()) }
             return "$dir/$finalName"
+        }
+
+        override fun list(subDir: String): List<RemoteEntry> {
+            @Suppress("UNCHECKED_CAST")
+            val v = ch.ls(dirPath(subDir)) as java.util.Vector<ChannelSftp.LsEntry>
+            return v.filter { it.filename != "." && it.filename != ".." }.map {
+                RemoteEntry(it.filename, it.attrs.isDir, it.attrs.size, it.attrs.mTime * 1000L)
+            }
+        }
+
+        override fun download(subDir: String, fileName: String, out: java.io.OutputStream) {
+            ch.get(dirPath(subDir).trimEnd('/') + "/" + fileName, out)
         }
 
         override fun size(subDir: String, fileName: String): Long? = try {

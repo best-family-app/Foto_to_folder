@@ -1795,6 +1795,253 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Prohlížení složek a fotek přímo na serveru (jen čte). */
+    private fun showServerBrowser(cfg: ServerCfg) {
+        if (!canSend()) return
+        val session = RemoteSession(this, cfg)
+        var path = ""                                     // relativně ke složce z nastavení serveru
+        val entries = mutableListOf<RemoteEntry>()
+        val thumbs = android.util.LruCache<String, Bitmap>(120)
+        val wanted = HashSet<String>()                    // miniatury, které jsou právě vidět
+        val requested = HashSet<String>()
+        val thumbPx = dp(140)
+        val wifi = run {
+            val cm = getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+            caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true ||
+                caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) == true
+        }
+        // miniatury přes mobilní data jen když server není omezen na Wi-Fi
+        val loadThumbs = wifi || !cfg.wifiOnly
+        fun isImage(n: String) = n.substringAfterLast('.', "").lowercase() in setOf("jpg", "jpeg", "png", "webp", "heic")
+        fun isVideo(n: String) = n.substringAfterLast('.', "").lowercase() in setOf("mp4", "mov", "3gp", "mkv")
+
+        val crumb = TextView(this).apply {
+            textSize = 14f; setTextColor(Color.WHITE)
+            setSingleLine(true); ellipsize = android.text.TextUtils.TruncateAt.START
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        }
+        val up = TextView(this).apply {
+            text = "← Zpět"; textSize = 14f; setTextColor(ACCENT)
+            setPadding(dp(12), dp(8), dp(4), dp(8))
+        }
+        val status = TextView(this).apply {
+            textSize = 13f; setTextColor(Ui.TEXT2)
+            setPadding(dp(20), 0, dp(20), dp(6))
+        }
+        val grid = android.widget.GridView(this).apply {
+            numColumns = 3
+            horizontalSpacing = dp(3); verticalSpacing = dp(3)
+            stretchMode = android.widget.GridView.STRETCH_COLUMN_WIDTH
+            setPadding(dp(12), 0, dp(12), 0)
+        }
+        lateinit var adapter: android.widget.BaseAdapter
+        lateinit var load: () -> Unit
+
+        fun requestThumb(e: RemoteEntry) {
+            val key = path + "/" + e.name
+            if (!loadThumbs || !isImage(e.name) || thumbs.get(key) != null || !requested.add(key)) return
+            val dir = path
+            session.submit({ up2 ->
+                if (key !in wanted) { requested.remove(key); return@submit }
+                val f = RemoteCache.fetch(this, cfg, dir, e, up2)
+                val b = MediaLoader.loadThumb(this, Uri.fromFile(f), false, thumbPx)
+                runOnUiThread {
+                    if (b != null) thumbs.put(key, b)
+                    adapter.notifyDataSetChanged()
+                }
+            }) { requested.remove(key) }
+        }
+
+        adapter = object : android.widget.BaseAdapter() {
+            override fun getCount() = entries.size
+            override fun getItem(p: Int) = entries[p]
+            override fun getItemId(p: Int) = p.toLong()
+            override fun getView(p: Int, cv: View?, parent: android.view.ViewGroup?): View {
+                val e = entries[p]
+                val frame = (cv as? SquareFrame) ?: SquareFrame(this@MainActivity).apply {
+                    setBackgroundColor(0xFF333333.toInt())
+                    Ui.clipRound(this, 12)
+                    addView(android.widget.ImageView(this@MainActivity).apply {
+                        scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+                    }, android.widget.FrameLayout.LayoutParams(-1, -1))
+                    addView(TextView(this@MainActivity).apply {
+                        textSize = 11f; setTextColor(Color.WHITE); maxLines = 2
+                        setBackgroundColor(0x99000000.toInt())
+                        setPadding(dp(5), dp(2), dp(5), dp(2))
+                    }, android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+                }
+                val img = frame.getChildAt(0) as android.widget.ImageView
+                val label = frame.getChildAt(1) as TextView
+                val key = path + "/" + e.name
+                val b = thumbs.get(key)
+                when {
+                    b != null -> { img.setImageBitmap(b); img.scaleType = android.widget.ImageView.ScaleType.CENTER_CROP }
+                    else -> {
+                        img.scaleType = android.widget.ImageView.ScaleType.CENTER
+                        img.setImageDrawable(Ui.icon(this@MainActivity,
+                            when { e.isDir -> R.drawable.ic_folder; isVideo(e.name) -> R.drawable.ic_video; else -> R.drawable.ic_photo },
+                            if (e.isDir) ACCENT else Color.WHITE, 36))
+                    }
+                }
+                label.text = if (e.isDir) e.name else "${e.name}\n${fmtSize(e.size)}"
+                if (!e.isDir) { wanted += key; requestThumb(e) }
+                return frame
+            }
+        }
+        grid.adapter = adapter
+
+        fun media() = entries.filter { !it.isDir && (isImage(it.name) || isVideo(it.name)) }
+
+        fun openVideo(e: RemoteEntry) {
+            status.text = "Stahuji video ${e.name}…"
+            val dir = path
+            session.submit({ up2 ->
+                val f = RemoteCache.fetch(this, cfg, dir, e, up2)
+                runOnUiThread {
+                    status.text = ""
+                    runCatching {
+                        val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.files", f)
+                        startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/*")
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                    }.onFailure { Toast.makeText(this, "Video nejde přehrát: ${it.message}", Toast.LENGTH_SHORT).show() }
+                }
+            }) { e2 -> runOnUiThread { status.text = "Chyba: ${e2.message ?: e2.javaClass.simpleName}" } }
+        }
+
+        fun openViewer(startName: String) {
+            val list = media()
+            var idx = list.indexOfFirst { it.name == startName }.coerceAtLeast(0)
+            val dir = path
+            val full = android.util.LruCache<String, Bitmap>(3)
+            val loading = HashSet<String>()
+            val dlg = android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+            val root = android.widget.FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+            val img = ZoomImageView(this)
+            val title = TextView(this).apply {
+                setTextColor(Color.WHITE); textSize = 14f
+                setBackgroundResource(R.drawable.top_shade)
+                setPadding(dp(16), dp(28), dp(16), dp(24))
+            }
+            val close = TextView(this).apply { Ui.barButton(this, R.drawable.ic_close, "Zavřít") ; setPadding(0, dp(24), 0, dp(56)) }
+            root.addView(img, android.widget.FrameLayout.LayoutParams(-1, -1))
+            root.addView(title, android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
+            root.addView(close, android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+            val maxDim = maxOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
+
+            fun fetchFull(e: RemoteEntry, done: (Bitmap?) -> Unit) {
+                full.get(e.name)?.let { done(it); return }
+                if (!loading.add(e.name)) return
+                session.submit({ up2 ->
+                    val f = RemoteCache.fetch(this, cfg, dir, e, up2)
+                    val b = MediaLoader.loadImage(this, Uri.fromFile(f), maxDim)
+                    runOnUiThread {
+                        loading.remove(e.name)
+                        if (b != null) full.put(e.name, b)
+                        done(b)
+                    }
+                }) { runOnUiThread { loading.remove(e.name); done(null) } }
+            }
+
+            fun show() {
+                if (list.isEmpty()) { dlg.dismiss(); return }
+                idx = idx.coerceIn(0, list.size - 1)
+                val e = list[idx]
+                title.text = "${idx + 1} / ${list.size}   ${e.name}\n${fmtSize(e.size)}"
+                if (isVideo(e.name)) {
+                    img.setImageDrawable(Ui.icon(this, R.drawable.ic_video, Color.WHITE, 64))
+                    title.append("  · ťukni pro přehrání")
+                    return
+                }
+                val ready = full.get(e.name)
+                if (ready != null) img.setImageBitmap(ready) else {
+                    thumbs.get(dir + "/" + e.name)?.let { img.setImageBitmap(it) }
+                    title.append("  · načítám…")
+                    val shown = e.name
+                    fetchFull(e) { b ->
+                        if (list.getOrNull(idx)?.name == shown) {
+                            if (b != null) img.setImageBitmap(b)
+                            title.text = "${idx + 1} / ${list.size}   ${e.name}\n${fmtSize(e.size)}" + (if (b == null) "  · nepodařilo se načíst" else "")
+                        }
+                    }
+                }
+                // další a předchozí fotku stáhnout předem → plynulé švihání
+                list.getOrNull(idx + 1)?.takeIf { isImage(it.name) }?.let { fetchFull(it) {} }
+                list.getOrNull(idx - 1)?.takeIf { isImage(it.name) }?.let { fetchFull(it) {} }
+            }
+            img.onSwipe = { d -> val n = idx + d; if (n in list.indices) { idx = n; show() } }
+            img.onTap = { list.getOrNull(idx)?.takeIf { isVideo(it.name) }?.let { openVideo(it) } }
+            close.setOnClickListener { dlg.dismiss() }
+            dlg.setContentView(root)
+            dlg.show()
+            dlg.window?.let { w ->
+                WindowCompat.setDecorFitsSystemWindows(w, false)
+                WindowInsetsControllerCompat(w, w.decorView).apply {
+                    hide(WindowInsetsCompat.Type.systemBars())
+                    systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                }
+            }
+            show()
+        }
+
+        load = {
+            crumb.text = (listOf(cfg.title) + path.split('/').filter { it.isNotEmpty() }).joinToString(" › ")
+            up.visibility = if (path.isEmpty()) View.INVISIBLE else View.VISIBLE
+            status.text = "Načítám…"
+            entries.clear(); wanted.clear(); requested.clear()
+            adapter.notifyDataSetChanged()
+            val dir = path
+            session.submit({ up2 ->
+                val l = up2.list(dir)
+                    .filter { !it.name.startsWith(".") && (it.isDir || isImage(it.name) || isVideo(it.name)) }
+                    .sortedWith(compareBy<RemoteEntry>({ !it.isDir }).thenByDescending { if (it.isDir) 0L else it.modified }.thenBy { it.name.lowercase() })
+                runOnUiThread {
+                    if (path != dir) return@runOnUiThread
+                    entries.clear(); entries.addAll(l)
+                    val n = l.count { !it.isDir }
+                    status.text = when {
+                        l.isEmpty() -> "Složka je prázdná."
+                        else -> "Složek: ${l.count { it.isDir }} · souborů: $n" + (if (!loadThumbs) " · náhledy jen přes Wi-Fi" else "")
+                    }
+                    adapter.notifyDataSetChanged()
+                }
+            }) { e -> runOnUiThread { status.text = "Nepodařilo se načíst: ${e.message ?: e.javaClass.simpleName}" } }
+        }
+
+        grid.setOnItemClickListener { _, _, pos, _ ->
+            val e = entries.getOrNull(pos) ?: return@setOnItemClickListener
+            when {
+                e.isDir -> { path = if (path.isEmpty()) e.name else "$path/${e.name}"; load() }
+                isVideo(e.name) -> openVideo(e)
+                else -> openViewer(e.name)
+            }
+        }
+        up.setOnClickListener {
+            path = path.substringBeforeLast('/', "")
+            load()
+        }
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(20), 0, dp(12), dp(4))
+                addView(crumb); addView(up)
+            })
+            addView(status)
+            val gridH = (resources.displayMetrics.heightPixels * 0.62f).toInt()
+            addView(grid, LinearLayout.LayoutParams(-1, gridH))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Na serveru")
+            .setView(box)
+            .setNegativeButton("Zavřít", null)
+            .show()
+            .pauseCamera { session.close() }
+        load()
+    }
+
     /** Výběr cílové podsložky pro přesun ("" = hlavní složka). */
     private fun pickMoveTarget(count: Int, onPick: (String) -> Unit) {
         ioExecutor.execute {
@@ -2168,17 +2415,19 @@ class MainActivity : ComponentActivity() {
         }
         val tabTodo = tab("K odeslání")
         val tabSent = tab("Odeslané")
+        val tabServer = tab("Na serveru")
         val tabRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             background = Ui.round(this@MainActivity, Ui.SURFACE2, 20)
             setPadding(dp(3), dp(3), dp(3), dp(3))
-            addView(tabTodo); addView(tabSent)
+            addView(tabTodo); addView(tabSent); addView(tabServer)
         }
         val tabWrap = android.widget.FrameLayout(this).apply {
             setPadding(dp(16), dp(4), dp(16), dp(8))
             addView(tabRow)
         }
         fun styleTabs() {
+            tabServer.setTextColor(Ui.TEXT2)
             for ((v, on) in listOf(tabTodo to !showSent, tabSent to showSent)) {
                 v.setTextColor(if (on) Color.BLACK else Ui.TEXT2)
                 v.setTypeface(null, if (on) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
@@ -2856,6 +3105,7 @@ class MainActivity : ComponentActivity() {
         }
         tabTodo.setOnClickListener { switchTab(false) }
         tabSent.setOnClickListener { switchTab(true) }
+        tabServer.setOnClickListener { target?.let { showServerBrowser(it) } }
 
         obsRunning = androidx.lifecycle.Observer { busy ->
             updateMainBtn()
