@@ -1,1 +1,1 @@
-Okna mají křížek vpravo nahoře místo tlačítka Zavřít. Na serveru: Zpět vpravo dole, systémové gesto zpět jde o složku výš.
+Na serveru: miniatury se spolehlivě načtou všechny (oprava rozhozeného FTP spojení po načtení náhledu, opakování při chybě).
