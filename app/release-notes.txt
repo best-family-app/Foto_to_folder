@@ -1,1 +1,1 @@
-Nová ikona aplikace: žlutá složka s objektivem.
+Zvuk závěrky zvlášť pro běžné focení a pro časovač (s pípáním odpočtu). Blikání svítilnou při odpočtu, délka bliknutí podle okolního světla.
