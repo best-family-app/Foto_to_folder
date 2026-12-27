@@ -120,8 +120,13 @@ class MainActivity : ComponentActivity() {
     private var lastThumbKey: String? = null
     /** Snímek spustil časovač (nebo dlaň) – pro zvuk závěrky platí nastavení časovače. */
     private var timerShot = false
-    private val shutterSound by lazy { android.media.MediaActionSound().apply { load(android.media.MediaActionSound.SHUTTER_CLICK) } }
-    private var beeper: android.media.ToneGenerator? = null
+    /** Systémové zvuky fotoaparátu (jako běžné foto aplikace): cvaknutí závěrky a krátké pípnutí. */
+    private val shutterSound by lazy {
+        android.media.MediaActionSound().apply {
+            load(android.media.MediaActionSound.SHUTTER_CLICK)
+            load(android.media.MediaActionSound.FOCUS_COMPLETE)
+        }
+    }
     /** Okolní světlo v luxech ze snímače (null = telefon snímač nemá / zatím neměřeno). */
     private var ambientLux: Float? = null
     private val lightListener = object : android.hardware.SensorEventListener {
@@ -449,7 +454,6 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         orientation.disable()
         runCatching { shutterSound.release() }
-        runCatching { beeper?.release() }
         palm.close()
         recording?.stop()
         ioExecutor.shutdown()
@@ -992,10 +996,8 @@ class MainActivity : ComponentActivity() {
         }.let { if (last) it.coerceAtMost(90L) else it }
         for (t in times) {
             val r = Runnable {
-                if (beep) runCatching {
-                    if (beeper == null) beeper = android.media.ToneGenerator(android.media.AudioManager.STREAM_NOTIFICATION, 70)
-                    beeper?.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, if (last) 60 else 90)
-                }
+                // pípnutí odpočtu = systémový zvuk fotoaparátu, stejná hlasitost jako cvaknutí
+                if (beep) runCatching { shutterSound.play(android.media.MediaActionSound.FOCUS_COMPLETE) }
                 if (led) {
                     camera?.cameraControl?.enableTorch(true)
                     val off = Runnable { if (!torchOn) camera?.cameraControl?.enableTorch(false) }
