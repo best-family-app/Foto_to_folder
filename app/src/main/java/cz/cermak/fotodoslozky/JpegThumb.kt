@@ -19,7 +19,7 @@ import org.apache.commons.imaging.formats.tiff.write.TiffOutputSet
  * neúspěšné kontrole se vrátí původní bajty beze změny – fotka se nikdy nepoškodí.
  */
 object JpegThumb {
-    private const val MAX_SIDE = 320
+    private const val MAX_SIDE = 512             // jako fotoaparát Samsungu (512 × 384)
     private const val MAX_BYTES = 60_000          // segment EXIF má limit 64 kB
     private val IFD1 = TiffDirectoryConstants.DIRECTORY_TYPE_ROOT + 1   // IFD1 = adresář s náhledem
 
@@ -53,7 +53,7 @@ object JpegThumb {
         return res
     }
 
-    /** Zmenšenina fotky (delší strana 320 px) jako JPEG, bez otočení – stejně jako fotka (orientace platí pro obojí). */
+    /** Zmenšenina fotky (delší strana 512 px) jako JPEG, bez otočení – stejně jako fotka (orientace platí pro obojí). */
     private fun makeThumb(jpeg: ByteArray): ByteArray? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, bounds)
