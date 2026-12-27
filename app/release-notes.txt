@@ -1,1 +1,1 @@
-Na serveru: spojení se po přechodu o úroveň výš a po zavření hned uzavře (limit počtu připojení na FTP).
+Na serveru: miniatury z vloženého náhledu fotky – stahuje se jen začátek souboru (asi 72 kB), mřížka se načte mnohem rychleji.
