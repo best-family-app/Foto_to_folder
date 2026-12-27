@@ -82,6 +82,21 @@ class RemoteSession(private val ctx: Context, private val cfg: ServerCfg) {
     }
 }
 
+/** Vložený náhled (EXIF) ze začátku JPEG souboru, otočený podle orientace; null = fotka náhled nemá. */
+fun exifThumb(head: ByteArray): android.graphics.Bitmap? = runCatching {
+    val ex = android.media.ExifInterface(java.io.ByteArrayInputStream(head))
+    val b = ex.thumbnailBitmap ?: return null
+    val deg = when (ex.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)) {
+        android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+        android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+        android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+        else -> 0f
+    }
+    if (deg == 0f) b else android.graphics.Bitmap.createBitmap(
+        b, 0, 0, b.width, b.height, android.graphics.Matrix().apply { postRotate(deg) }, true
+    )
+}.getOrNull()
+
 /** Mezipaměť stažených souborů ze serveru (max. ~300 MB, nejstarší se mažou). */
 object RemoteCache {
     private const val LIMIT = 300L * 1024 * 1024
@@ -138,6 +153,10 @@ object RemoteCache {
         prune(ctx)
         return f
     }
+
+    /** Soubor, pokud už je v mezipaměti (jinak null). */
+    fun cachedFile(ctx: Context, cfg: ServerCfg, subDir: String, e: RemoteEntry): File? =
+        file(ctx, cfg, subDir, e).takeIf { it.exists() && it.length() > 0 }
 
     /** Smaže celou mezipaměť (pro měření rychlosti stahování). */
     fun clear(ctx: Context) {

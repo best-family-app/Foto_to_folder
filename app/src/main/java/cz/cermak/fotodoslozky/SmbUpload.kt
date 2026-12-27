@@ -227,6 +227,8 @@ interface Uploader {
     fun list(subDir: String): List<RemoteEntry>
     /** Stáhne soubor ze serveru do [out] (jen čte). */
     fun download(subDir: String, fileName: String, out: java.io.OutputStream)
+    /** Přečte jen začátek souboru (nejvýš [max] bajtů) – pro vložený náhled fotky. */
+    fun head(subDir: String, fileName: String, max: Int): ByteArray
     /** Vytvoří cílovou složku, zapíše a smaže zkušební soubor. */
     fun probe()
 }
@@ -235,6 +237,18 @@ interface Uploader {
 data class RemoteEntry(val name: String, val isDir: Boolean, val size: Long, val modified: Long)
 
 object Transfer {
+
+    /** Přečte z proudu nejvýš [max] bajtů. */
+    fun readUpTo(ins: InputStream, max: Int): ByteArray {
+        val buf = ByteArray(max)
+        var n = 0
+        while (n < max) {
+            val r = ins.read(buf, n, max - n)
+            if (r < 0) break
+            n += r
+        }
+        return buf.copyOf(n)
+    }
 
     /** Spojení pro prohlížení serveru nesmí převzít tlačítko Zastavit odesílání. */
     val quiet: ThreadLocal<Boolean> = ThreadLocal()
@@ -365,6 +379,12 @@ object Smb {
                 )
             }
 
+        override fun head(subDir: String, fileName: String, max: Int): ByteArray =
+            share.openFile(
+                join(cfg.basePath, subDir, fileName), setOf(AccessMask.GENERIC_READ), null,
+                SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN, null
+            ).use { f -> f.inputStream.use { Transfer.readUpTo(it, max) } }
+
         override fun download(subDir: String, fileName: String, out: java.io.OutputStream) {
             share.openFile(
                 join(cfg.basePath, subDir, fileName), setOf(AccessMask.GENERIC_READ), null,
@@ -491,6 +511,15 @@ object Ftp {
             }
         }
 
+        override fun head(subDir: String, fileName: String, max: Int): ByteArray {
+            val path = dirPath(subDir).trimEnd('/') + "/" + fileName
+            val ins = c.retrieveFileStream(path) ?: throw IOException("Čtení $fileName selhalo: ${c.replyString.trim()}")
+            val data = try { Transfer.readUpTo(ins, max) } finally { runCatching { ins.close() } }
+            // přenos byl přerušen předčasně – server odpoví 426, spojení zůstává použitelné
+            runCatching { c.completePendingCommand() }
+            return data
+        }
+
         override fun download(subDir: String, fileName: String, out: java.io.OutputStream) {
             val path = dirPath(subDir).trimEnd('/') + "/" + fileName
             if (!c.retrieveFile(path, out)) throw IOException("Stažení $fileName selhalo: ${c.replyString.trim()}")
@@ -609,6 +638,9 @@ object Sftp {
         override fun download(subDir: String, fileName: String, out: java.io.OutputStream) {
             ch.get(dirPath(subDir).trimEnd('/') + "/" + fileName, out)
         }
+
+        override fun head(subDir: String, fileName: String, max: Int): ByteArray =
+            ch.get(dirPath(subDir).trimEnd('/') + "/" + fileName).use { Transfer.readUpTo(it, max) }
 
         override fun size(subDir: String, fileName: String): Long? = try {
             ch.stat(dirPath(subDir).trimEnd('/') + "/" + fileName).size

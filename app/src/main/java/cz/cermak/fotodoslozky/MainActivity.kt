@@ -1856,8 +1856,10 @@ class MainActivity : ComponentActivity() {
             val dir = path
             session.submit({ up2 ->
                 if (key !in wanted || viewerOpen) { requested.remove(key); return@submit }
-                val f = RemoteCache.fetch(this, cfg, dir, e, up2)
-                val b = MediaLoader.loadThumb(this, Uri.fromFile(f), false, thumbPx)
+                // už stažená fotka → miniatura z ní; jinak jen začátek souboru s vloženým náhledem (~72 kB)
+                val cached = RemoteCache.cachedFile(this, cfg, dir, e)
+                val b = if (cached != null) MediaLoader.loadThumb(this, Uri.fromFile(cached), false, thumbPx)
+                else exifThumb(up2.head(dir, e.name, 72 * 1024))
                 runOnUiThread {
                     if (b != null) thumbs.put(key, b)
                     adapter.notifyDataSetChanged()
