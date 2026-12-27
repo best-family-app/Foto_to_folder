@@ -1,1 +1,1 @@
-Zvuk závěrky zvlášť pro běžné focení a pro časovač (s pípáním odpočtu). Blikání svítilnou při odpočtu, délka bliknutí podle okolního světla.
+Zvuk závěrky i pípání odpočtu jsou systémové zvuky fotoaparátu se stejnou hlasitostí jako v běžných foto aplikacích.
