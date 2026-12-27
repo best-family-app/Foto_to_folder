@@ -2023,7 +2023,18 @@ class MainActivity : ComponentActivity() {
                 fun finish(b: Bitmap?) {
                     queuedPrio.remove(e.name)
                     loading.remove(e.name)
-                    if (b != null) full.put(e.name, b)
+                    if (b != null) {
+                        full.put(e.name, b)
+                        // otevřená fotka → rovnou i miniatura v mřížce (zmenšenina už načteného obrázku)
+                        val tk = dir + "/" + e.name
+                        if (thumbs.get(tk) == null) {
+                            val sc = thumbPx.toFloat() / minOf(b.width, b.height).coerceAtLeast(1)
+                            if (sc < 1f) thumbs.put(tk, Bitmap.createScaledBitmap(b, (b.width * sc).toInt().coerceAtLeast(1), (b.height * sc).toInt().coerceAtLeast(1), true))
+                            else thumbs.put(tk, b)
+                            noThumb -= tk
+                            adapter.notifyDataSetChanged()
+                        }
+                    }
                     waiters.remove(e.name)?.forEach { it(b) }
                 }
                 session.submit({ up2 ->
