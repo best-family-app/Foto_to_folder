@@ -92,13 +92,13 @@ object RemoteCache {
     }
 
     private fun file(ctx: Context, cfg: ServerCfg, subDir: String, e: RemoteEntry): File {
-        val key = (cfg.id + "|" + subDir + "|" + e.name + "|" + e.size + "|" + e.modified).hashCode().toUInt().toString(16)
+        val key = (cfg.id + "|" + cfg.basePath + "|" + subDir + "|" + e.name + "|" + e.size + "|" + e.modified).hashCode().toUInt().toString(16)
         return File(dir(ctx), key + "." + e.name.substringAfterLast('.', "bin"))
     }
 
     /** Vrátí soubor z mezipaměti, nebo ho stáhne. Volat jen z vlákna [RemoteSession]. */
     fun fetch(ctx: Context, cfg: ServerCfg, subDir: String, e: RemoteEntry, up: Uploader, progress: ((Int) -> Unit)? = null): File {
-        val key = (cfg.id + "|" + subDir + "|" + e.name + "|" + e.size + "|" + e.modified).hashCode().toUInt().toString(16)
+        val key = (cfg.id + "|" + cfg.basePath + "|" + subDir + "|" + e.name + "|" + e.size + "|" + e.modified).hashCode().toUInt().toString(16)
         val ext = e.name.substringAfterLast('.', "bin")
         val f = File(dir(ctx), "$key.$ext")
         if (f.exists() && f.length() > 0) {
@@ -129,6 +129,11 @@ object RemoteCache {
         }
         prune(ctx)
         return f
+    }
+
+    /** Smaže celou mezipaměť (pro měření rychlosti stahování). */
+    fun clear(ctx: Context) {
+        dir(ctx).listFiles()?.forEach { it.delete() }
     }
 
     private fun prune(ctx: Context) {

@@ -1796,10 +1796,21 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Prohlížení složek a fotek přímo na serveru (jen čte). */
-    private fun showServerBrowser(cfg: ServerCfg) {
+    private fun showServerBrowser(orig: ServerCfg) {
         if (!canSend()) return
-        val session = RemoteSession(this, cfg)
-        var path = ""                                     // relativně ke složce z nastavení serveru
+        // výchozí složka = cesta z nastavení; jít lze i výš (ke kořeni serveru / sdílené složky)
+        val baseSegs = Transfer.parts(orig.basePath).toMutableList()
+        // FTP/SFTP bez cesty = domovská složka – nad ni se jít nedá (neznáme její umístění)
+        val canGoAbove = orig.proto == Proto.SMB || orig.basePath.isNotEmpty()
+        fun cfgFor(segs: List<String>): ServerCfg {
+            val hp = "${orig.host}:${orig.port}"
+            val addr = if (orig.proto == Proto.SMB) "$hp/${orig.share}/" + segs.joinToString("/")
+            else "$hp/" + (if (segs.isEmpty()) "." else segs.joinToString("/"))   // "." = kořen serveru
+            return orig.copy(address = addr)
+        }
+        var cfg = orig
+        var session = RemoteSession(this, cfg)
+        var path = ""                                     // relativně k aktuální výchozí složce
         val entries = mutableListOf<RemoteEntry>()
         val thumbs = android.util.LruCache<String, Bitmap>(120)
         val wanted = HashSet<String>()                    // miniatury, které jsou právě vidět
@@ -2019,8 +2030,9 @@ class MainActivity : ComponentActivity() {
         }
 
         load = {
-            crumb.text = (listOf(cfg.title) + path.split('/').filter { it.isNotEmpty() }).joinToString(" › ")
-            up.visibility = if (path.isEmpty()) View.INVISIBLE else View.VISIBLE
+            val root = if (orig.proto == Proto.SMB) "\\\\${orig.host}\\${orig.share}" else orig.host
+            crumb.text = (listOf(root) + baseSegs + path.split('/').filter { it.isNotEmpty() }).joinToString(" › ")
+            up.visibility = if (path.isNotEmpty() || (canGoAbove && baseSegs.isNotEmpty())) View.VISIBLE else View.INVISIBLE
             status.text = "Načítám…"
             entries.clear(); wanted.clear(); requested.clear()
             adapter.notifyDataSetChanged()
@@ -2051,7 +2063,16 @@ class MainActivity : ComponentActivity() {
             }
         }
         up.setOnClickListener {
-            path = path.substringBeforeLast('/', "")
+            if (path.isNotEmpty()) {
+                path = path.substringBeforeLast('/', "")
+            } else if (canGoAbove && baseSegs.isNotEmpty()) {
+                // nad složku z nastavení: nová výchozí složka o úroveň výš (jen pro prohlížení)
+                baseSegs.removeAt(baseSegs.size - 1)
+                session.close()
+                cfg = cfgFor(baseSegs)
+                session = RemoteSession(this, cfg)
+                thumbs.evictAll()
+            } else return@setOnClickListener
             load()
         }
 
@@ -2067,12 +2088,21 @@ class MainActivity : ComponentActivity() {
             val gridH = (resources.displayMetrics.heightPixels * 0.62f).toInt()
             addView(grid, LinearLayout.LayoutParams(-1, gridH))
         }
-        AlertDialog.Builder(this)
+        val bdlg = AlertDialog.Builder(this)
             .setTitle("Na serveru")
             .setView(box)
             .setNegativeButton("Zavřít", null)
+            .setNeutralButton("Smazat paměť", null)
             .show()
             .pauseCamera { session.close() }
+        // mezipaměť stažených fotek – pro měření skutečné rychlosti stahování
+        bdlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            RemoteCache.clear(this)
+            thumbs.evictAll()
+            requested.clear()
+            adapter.notifyDataSetChanged()
+            Toast.makeText(this, "Mezipaměť smazána – fotky se znovu stáhnou ze serveru", Toast.LENGTH_SHORT).show()
+        }
         load()
     }
 
