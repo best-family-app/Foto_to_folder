@@ -1485,12 +1485,10 @@ class MainActivity : ComponentActivity() {
         val name = fileName(Date(), prefs.getString(KEY_PREFIX, "foto")!!.ifBlank { "foto" })
         val remoteDir = subName()
         val target: DocumentFile
-        val out: OutputStream
         try {
             val dir = targetDir(tree)
             // bez přípony – Android doplní .jpg a při shodě názvu přidá (1), (2)…
             target = dir.createFile("image/jpeg", name) ?: throw IllegalStateException("soubor nelze vytvořit")
-            out = contentResolver.openOutputStream(target.uri) ?: throw IllegalStateException("soubor nelze otevřít")
         } catch (e: Exception) {
             pending.decrementAndGet()
             updateCount()
@@ -1498,10 +1496,25 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        val opts = ImageCapture.OutputFileOptions.Builder(out).build()
+        // fotka nejdřív do paměti, vloží se do ní náhled (EXIF) a do složky se zapíše jednou
+        val buf = java.io.ByteArrayOutputStream(6 * 1024 * 1024)
+        val opts = ImageCapture.OutputFileOptions.Builder(buf).build()
         ic.takePicture(opts, ioExecutor, object : ImageCapture.OnImageSavedCallback {
             override fun onImageSaved(res: ImageCapture.OutputFileResults) {
-                runCatching { out.close() }
+                val written = runCatching {
+                    val data = JpegThumb.add(buf.toByteArray())
+                    (contentResolver.openOutputStream(target.uri) ?: throw IllegalStateException("soubor nelze otevřít"))
+                        .use { it.write(data) }
+                }
+                if (written.isFailure) {
+                    runCatching { target.delete() }
+                    runOnUiThread {
+                        pending.decrementAndGet()
+                        updateCount()
+                        lastText.text = "Neuloženo: ${written.exceptionOrNull()?.message}. Zkus znovu vybrat složku v Nastavení."
+                    }
+                    return
+                }
                 runOnUiThread {
                     pending.decrementAndGet()
                     shots++
@@ -1513,7 +1526,6 @@ class MainActivity : ComponentActivity() {
             }
 
             override fun onError(e: ImageCaptureException) {
-                runCatching { out.close() }
                 runCatching { target.delete() }
                 runOnUiThread {
                     pending.decrementAndGet()
@@ -1566,7 +1578,9 @@ class MainActivity : ComponentActivity() {
                     }
                     val blurred = PortraitBlur.apply(bmp, strength)
                     val result = blurred ?: bmp
-                    contentResolver.openOutputStream(target.uri)?.use { result.compress(Bitmap.CompressFormat.JPEG, quality, it) }
+                    val jpg = java.io.ByteArrayOutputStream().also { result.compress(Bitmap.CompressFormat.JPEG, quality, it) }
+                    val data = JpegThumb.add(jpg.toByteArray())
+                    contentResolver.openOutputStream(target.uri)?.use { it.write(data) }
                         ?: throw IllegalStateException("soubor nelze otevřít")
                     if (blurred != null) blurred.recycle()
                     bmp.recycle()
