@@ -61,16 +61,24 @@ class RemoteSession(private val ctx: Context, private val cfg: ServerCfg) {
                         current = queue.poll(30, TimeUnit.SECONDS)
                     }
                 }
+            } catch (e: InterruptedException) {
+                return                              // zavřeno – spojení už je odpojené
             } catch (e: Exception) {
+                if (closed) return
                 // nepodařilo se připojit: úkol, který čekal, dostane chybu
-                current?.let { t -> runCatching { t.fail(e) } }
+                val err = if ((e.message ?: "").contains("530") && (e.message ?: "").contains("maximum", true))
+                    IOException("Server má plno připojení (limit počtu klientů). Zavři jiné připojení, např. CX File Explorer, a zkus to znovu.")
+                else e
+                current?.let { t -> runCatching { t.fail(err) } }
             }
         }
     }
 
+    /** Ukončí prohlížení a spojení se serverem zavře hned (servery mívají limit počtu připojení). */
     fun close() {
         closed = true
         queue.clear()
+        thread?.interrupt()
     }
 }
 
