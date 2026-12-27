@@ -1,1 +1,1 @@
-Na serveru: oprava zaseknutého „načítám“ u předem stahované fotky, průběh v %, miniatury čekají během prohlížení.
+Na serveru: lze jít i nad složku z nastavení (ke kořeni serveru), tlačítko Smazat paměť pro měření rychlosti stahování.
