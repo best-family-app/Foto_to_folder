@@ -1,1 +1,1 @@
-Zvuk závěrky i pípání odpočtu jsou systémové zvuky fotoaparátu se stejnou hlasitostí jako v běžných foto aplikacích.
+Vlastní zvuk závěrky a pípání (hlasitost: posuvník Oznámení + Hlasitost zvuků v nastavení). Blikání LED při odpočtu co nejkratší.
