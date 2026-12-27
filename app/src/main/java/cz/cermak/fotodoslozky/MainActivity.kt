@@ -1805,6 +1805,7 @@ class MainActivity : ComponentActivity() {
         val wanted = HashSet<String>()                    // miniatury, které jsou právě vidět
         val requested = HashSet<String>()
         val thumbPx = dp(140)
+        var viewerOpen = false                            // při prohlížení fotky miniatury čekají
         val wifi = run {
             val cm = getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
             val caps = cm.getNetworkCapabilities(cm.activeNetwork)
@@ -1843,7 +1844,7 @@ class MainActivity : ComponentActivity() {
             if (!loadThumbs || !isImage(e.name) || thumbs.get(key) != null || !requested.add(key)) return
             val dir = path
             session.submit({ up2 ->
-                if (key !in wanted) { requested.remove(key); return@submit }
+                if (key !in wanted || viewerOpen) { requested.remove(key); return@submit }
                 val f = RemoteCache.fetch(this, cfg, dir, e, up2)
                 val b = MediaLoader.loadThumb(this, Uri.fromFile(f), false, thumbPx)
                 runOnUiThread {
@@ -1931,10 +1932,23 @@ class MainActivity : ComponentActivity() {
             val maxDim = maxOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
 
             var onProgress: ((String, Int) -> Unit)? = null
+            val waiters = HashMap<String, MutableList<(Bitmap?) -> Unit>>()   // kdo čeká na fotku
+            val queuedPrio = HashMap<String, Int>()
             fun fetchFull(e: RemoteEntry, prio: Int, done: (Bitmap?) -> Unit) {
                 full.get(e.name)?.let { done(it); return }
-                if (!loading.add(e.name)) return
+                waiters.getOrPut(e.name) { mutableListOf() } += done
+                val was = queuedPrio[e.name]
+                // už ve frontě se stejnou nebo vyšší prioritou → jen počkat; jinak zařadit (znovu) s vyšší
+                if (was != null && was <= prio) return
+                queuedPrio[e.name] = prio
+                fun finish(b: Bitmap?) {
+                    queuedPrio.remove(e.name)
+                    loading.remove(e.name)
+                    if (b != null) full.put(e.name, b)
+                    waiters.remove(e.name)?.forEach { it(b) }
+                }
                 session.submit({ up2 ->
+                    if (full.get(e.name) != null) { runOnUiThread { finish(full.get(e.name)) }; return@submit }
                     val (f, ms) = RemoteCache.fetchMeasured(this, cfg, dir, e, up2) { p ->
                         runOnUiThread { onProgress?.invoke(e.name, p) }
                     }
@@ -1946,12 +1960,8 @@ class MainActivity : ComponentActivity() {
                     else "staženo ${fmtSize(f.length())} za ${String.format(cs, "%.1f", ms / 1000.0)} s " +
                         "(${String.format(cs, "%.1f", f.length() / 1e6 / (ms.coerceAtLeast(1) / 1000.0))} MB/s) · " +
                         "zpracování ${String.format(cs, "%.1f", dec / 1000.0)} s"
-                    runOnUiThread {
-                        loading.remove(e.name)
-                        if (b != null) full.put(e.name, b)
-                        done(b)
-                    }
-                }, prio) { runOnUiThread { loading.remove(e.name); done(null) } }
+                    runOnUiThread { finish(b) }
+                }, prio) { runOnUiThread { finish(null) } }
             }
 
             fun show() {
@@ -1970,7 +1980,7 @@ class MainActivity : ComponentActivity() {
                     stats[e.name]?.let { title.append("\n$it") }
                 } else {
                     thumbs.get(dir + "/" + e.name)?.let { img.setImageBitmap(it) }
-                    title.append("  · načítám…")
+                    title.append("  · čekám na spojení…")
                     val shown = e.name
                     val base = "${idx + 1} / ${list.size}   ${e.name}\n${fmtSize(e.size)}"
                     onProgress = { name, p -> if (name == shown && list.getOrNull(idx)?.name == shown) title.text = "$base  · načítám $p %" }
@@ -1991,6 +2001,12 @@ class MainActivity : ComponentActivity() {
             img.onTap = { list.getOrNull(idx)?.takeIf { isVideo(it.name) }?.let { openVideo(it) } }
             close.setOnClickListener { dlg.dismiss() }
             dlg.setContentView(root)
+            viewerOpen = true
+            dlg.setOnDismissListener {
+                viewerOpen = false
+                requested.clear()
+                adapter.notifyDataSetChanged()   // dotáhnout miniatury
+            }
             dlg.show()
             dlg.window?.let { w ->
                 WindowCompat.setDecorFitsSystemWindows(w, false)

@@ -106,6 +106,7 @@ object RemoteCache {
             return f
         }
         val tmp = File(dir(ctx), "$key.part")
+        progress?.invoke(0)   // stahování začalo
         try {
             tmp.outputStream().buffered(256 * 1024).use { raw ->
                 val out = if (progress == null || e.size <= 0) raw else object : java.io.FilterOutputStream(raw) {
