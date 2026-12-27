@@ -1,1 +1,1 @@
-Na serveru: otevřená fotka má hned i miniaturu v mřížce.
+Prohlížení fotek: přechod na další fotku i pomalým přetažením (přes čtvrtinu šířky), fotka jde za prstem.
