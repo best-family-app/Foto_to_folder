@@ -1,1 +1,1 @@
-Na serveru: fotky a videa, které jsou i v telefonu (stejný název a velikost), mají miniaturu z telefonu – bez stahování.
+Fotky se ukládají s vloženou miniaturou (náhled v EXIF) jako ve fotoaparátu Samsungu – rychlé náhledy i na serveru a v PC. Obraz fotky se nemění; když se vložení nepovede, uloží se fotka beze změny jako dřív.
