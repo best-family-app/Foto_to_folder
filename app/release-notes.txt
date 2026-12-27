@@ -1,1 +1,1 @@
-Noc, Portrét a HDR: po vyfocení se obraz zastaví a ukáže „Ukládám… %“, dokud se fotka neuloží; pak se náhled zase rozběhne. Během ukládání nejde omylem spustit další snímek.
+Nové tlačítko Galerie v horní řadě (vedle Nastavení) otevře správu fotek; vpravo nahoře je už jen počet fotek k odeslání (☁ n). V Galerii je „Procházet server ›“ samostatný řádek nad záložkami; když není co odeslat, tlačítko Odeslat vše se skryje a hláška je uprostřed seznamu.
