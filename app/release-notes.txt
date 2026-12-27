@@ -1,1 +1,1 @@
-Na serveru: v prohlížení se ukazuje rychlost stahování a doba zpracování fotky (měření).
+Na serveru: zobrazená fotka se stahuje přednostně (před sousedními a miniaturami), průběh v %.
