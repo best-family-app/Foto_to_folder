@@ -1,1 +1,1 @@
-Na serveru: tlačítko „Fotit sem“ – fotky se ukládají a odesílají přímo do zvolené složky na serveru. Okno si pamatuje poslední složku a fotku.
+Na serveru: fotky a videa, které jsou i v telefonu (stejný název a velikost), mají miniaturu z telefonu – bez stahování.
