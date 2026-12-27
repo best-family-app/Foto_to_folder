@@ -1,1 +1,1 @@
-Fotky se ukládají s vloženou miniaturou (náhled v EXIF) jako ve fotoaparátu Samsungu – rychlé náhledy i na serveru a v PC. Obraz fotky se nemění; když se vložení nepovede, uloží se fotka beze změny jako dřív.
+Miniatura ve fotce má 512 × 384 px jako ve fotoaparátu Samsungu – ostré náhledy i ve velkých ikonách v PC.
