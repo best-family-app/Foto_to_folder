@@ -1,1 +1,1 @@
-Prohlížení fotek: přechod na další fotku i pomalým přetažením (přes čtvrtinu šířky), fotka jde za prstem.
+Na serveru: tlačítko „Fotit sem“ – fotky se ukládají a odesílají přímo do zvolené složky na serveru. Okno si pamatuje poslední složku a fotku.
