@@ -114,6 +114,7 @@ class MainActivity : ComponentActivity() {
     private var palmBlockedUntil = 0L
     private lateinit var torchBtn: TextView
     private lateinit var settingsBtn: TextView
+    private lateinit var photosBtn: TextView
     private lateinit var thumbBox: View
     private lateinit var lastThumb: android.widget.ImageView
     private lateinit var thumbBadge: TextView
@@ -297,6 +298,7 @@ class MainActivity : ComponentActivity() {
         updatePill.setOnClickListener { onUpdatePill() }
         torchBtn = findViewById(R.id.torch)
         settingsBtn = findViewById(R.id.settings)
+        photosBtn = findViewById(R.id.photos)
         flashBtn = findViewById(R.id.flash_mode)
         timerBtn = findViewById(R.id.timer)
         ratioBtn = findViewById(R.id.ratio)
@@ -311,6 +313,7 @@ class MainActivity : ComponentActivity() {
         lastThumb.background = Ui.round(this, 0x33FFFFFF, 14)
         Ui.clipRound(lastThumb, 14)
         Ui.quick(settingsBtn, R.drawable.ic_gear, "Nastavení", false)
+        Ui.quick(photosBtn, R.drawable.ic_photo, "Galerie", false)
         shutter = findViewById(R.id.shutter)
         modeRow = findViewById(R.id.mode_row)
         zoomRow = findViewById(R.id.zoom_row)
@@ -339,6 +342,7 @@ class MainActivity : ComponentActivity() {
 
         setupShutter()
         settingsBtn.setOnClickListener { showSettings() }
+        photosBtn.setOnClickListener { showSyncList() }
         torchBtn.setOnClickListener {
             torchOn = !torchOn
             camera?.cameraControl?.enableTorch(torchOn)
@@ -371,7 +375,7 @@ class MainActivity : ComponentActivity() {
             startCamera()
         }
         flipBtn.setOnClickListener { flipCamera() }
-        uploadBtn.setOnClickListener { showSyncList() }
+        // počet k odeslání vpravo nahoře je jen informace (okno otevírá tlačítko Galerie a miniatura)
         thumbBox.setOnClickListener { showSyncList() }
         folderText.setOnClickListener { showSubfolderPicker() }
         SyncStore.pending.observe(this) { updateUploadBtn() }
@@ -1752,7 +1756,7 @@ class MainActivity : ComponentActivity() {
     private fun setRecordingUi(rec: Boolean) {
         val en = !rec
         val a = if (rec) 0.35f else 1f
-        for (v in listOf<View>(modeRow, flipBtn, ratioBtn, settingsBtn, timerBtn)) {
+        for (v in listOf<View>(modeRow, flipBtn, ratioBtn, settingsBtn, photosBtn, timerBtn)) {
             v.isEnabled = en
             v.alpha = a
         }
@@ -2457,20 +2461,14 @@ class MainActivity : ComponentActivity() {
     private fun updateUploadBtn() {
         val n = SyncStore.pending.value ?: 0
         val busy = SyncStore.running.value == true
-        // vždy vidět: bez serveru slouží k prohlížení a mazání fotek ve složce
-        uploadBtn.visibility = View.VISIBLE
-        uploadBtn.text = when {
-            busy -> SyncStore.progress.value?.let { "${it.overallPct} %" } ?: "Odesílám…"
-            !serverReady -> "Fotky ($n)"
-            n > 0 -> "$n k odeslání"
-            else -> "Odesláno"
-        }
-        Ui.startIcon(uploadBtn, if (serverReady) R.drawable.ic_cloud else R.drawable.ic_photo,
-            if (n > 0 && serverReady) ACCENT else Color.WHITE)
+        // jen počet k odeslání (☁ n); nic k odeslání nebo bez serveru → skryté
+        uploadBtn.visibility = if (serverReady && n > 0) View.VISIBLE else View.GONE
+        uploadBtn.text = n.toString()
+        Ui.startIcon(uploadBtn, R.drawable.ic_cloud, if (busy) ACCENT else Color.WHITE)
+        uploadBtn.setTextColor(if (busy) ACCENT else Color.WHITE)
+        uploadBtn.alpha = 1f
         thumbBadge.text = n.toString()
         thumbBadge.visibility = if (n > 0 && serverReady) View.VISIBLE else View.GONE
-        uploadBtn.alpha = if (n > 0 || busy) 1f else 0.6f
-        uploadBtn.setTextColor(if (n > 0 && !busy) ACCENT else Color.WHITE)
     }
 
     /** Lze teď odesílat? (server nastaven, případně jen přes Wi-Fi) */
@@ -2651,6 +2649,17 @@ class MainActivity : ComponentActivity() {
 
         lateinit var adapter: android.widget.BaseAdapter
 
+        // prázdný seznam: hláška uprostřed místo prázdné plochy
+        val emptyText = TextView(this).apply {
+            textSize = 15f
+            gravity = Gravity.CENTER
+            setTextColor(Ui.TEXT2)
+            setPadding(dp(32), 0, dp(32), 0)
+            compoundDrawablePadding = dp(12)
+            setCompoundDrawablesRelative(null, Ui.icon(this@MainActivity, R.drawable.ic_cloud, Ui.TEXT2, 48), null, null)
+            text = "Načítám…"
+        }
+
         fun updateHeader() {
             val total = items.sumOf { it.size }
             val t = target
@@ -2670,6 +2679,10 @@ class MainActivity : ComponentActivity() {
                         (if (SyncStore.running.value == true) " · odesílám…" else "")
                 }
             }
+            if (items.isEmpty()) {
+                emptyText.text = header.text
+                header.visibility = View.GONE
+            } else header.visibility = View.VISIBLE
         }
 
         var mainBtnUpdater: () -> Unit = {}
@@ -2704,6 +2717,10 @@ class MainActivity : ComponentActivity() {
                 dirFilter != null -> "Odeslat složku ($all)"
                 else -> "Odeslat vše ($all)"
             }
+            // „Odeslat vše (0)“ / kontrola prázdného seznamu nemá smysl → tlačítko skrýt
+            val idle = target != null && SyncStore.running.value != true && !(selecting && sel.isNotEmpty()) &&
+                (if (showSent) items.isEmpty() else all == 0)
+            b.visibility = if (idle) View.GONE else View.VISIBLE
         }
         mainBtnUpdater = { updateMainBtn() }
 
@@ -2717,19 +2734,35 @@ class MainActivity : ComponentActivity() {
         }
         val tabTodo = tab("K odeslání")
         val tabSent = tab("Odeslané")
-        val tabServer = tab("Na serveru")
         val tabRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             background = Ui.round(this@MainActivity, Ui.SURFACE2, 20)
             setPadding(dp(3), dp(3), dp(3), dp(3))
-            addView(tabTodo); addView(tabSent); addView(tabServer)
+            addView(tabTodo); addView(tabSent)
+        }
+        // „Na serveru“ otevírá jinou obrazovku → samostatný řádek se šipkou, ne záložka
+        val serverRow = TextView(this).apply {
+            text = "Procházet server"
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER_VERTICAL
+            compoundDrawablePadding = dp(12)
+            setCompoundDrawablesRelative(
+                Ui.icon(this@MainActivity, R.drawable.ic_cloud, ACCENT, 22), null,
+                Ui.icon(this@MainActivity, R.drawable.ic_chevron, Ui.TEXT2, 20), null
+            )
+            background = Ui.round(this@MainActivity, Ui.SURFACE2, 16)
+            setPadding(dp(16), dp(12), dp(14), dp(12))
+        }
+        val serverWrap = android.widget.FrameLayout(this).apply {
+            setPadding(dp(16), dp(4), dp(16), dp(4))
+            addView(serverRow)
         }
         val tabWrap = android.widget.FrameLayout(this).apply {
             setPadding(dp(16), dp(4), dp(16), dp(8))
             addView(tabRow)
         }
         fun styleTabs() {
-            tabServer.setTextColor(Ui.TEXT2)
             for ((v, on) in listOf(tabTodo to !showSent, tabSent to showSent)) {
                 v.setTextColor(if (on) Color.BLACK else Ui.TEXT2)
                 v.setTypeface(null, if (on) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
@@ -3271,7 +3304,7 @@ class MainActivity : ComponentActivity() {
                         sending.clear()
                         selected.clear()
                         dirFilter = null
-                        header.text = "Načítám…"
+                        header.text = "Načítám…"; emptyText.text = "Načítám…"
                         reload()
                         refreshPending()
                     }
@@ -3286,12 +3319,16 @@ class MainActivity : ComponentActivity() {
         box.addView(overallBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(10)).apply {
             marginStart = dp(24); marginEnd = dp(24); bottomMargin = dp(6)
         })
-        if (target != null) box.addView(tabWrap)
+        if (target != null) { box.addView(serverWrap); box.addView(tabWrap) }
         box.addView(chipScroll)
         box.addView(selBar)
         // mřížka využije většinu výšky okna
         val gridH = (resources.displayMetrics.heightPixels * 0.55f).toInt().coerceAtLeast(dp(300))
-        box.addView(grid, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, gridH))
+        box.addView(android.widget.FrameLayout(this).apply {
+            addView(grid, android.widget.FrameLayout.LayoutParams(-1, -1))
+            addView(emptyText, android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, gridH))
+        grid.emptyView = emptyText
 
         val obsChanged = androidx.lifecycle.Observer<Int> { reload() }
         lateinit var obsRunning: androidx.lifecycle.Observer<Boolean>
@@ -3317,7 +3354,7 @@ class MainActivity : ComponentActivity() {
         }
 
         val dlg = AlertDialog.Builder(this)
-            .setCustomTitle(xTitle("Fotky"))
+            .setCustomTitle(xTitle("Galerie"))
             .setView(box)
             .setPositiveButton(if (target == null) "Nastavit server…" else "Odeslat vše", null)
             .show()
@@ -3401,12 +3438,12 @@ class MainActivity : ComponentActivity() {
             selecting = false
             dirFilter = null
             styleTabs()
-            header.text = "Načítám…"
+            header.text = "Načítám…"; emptyText.text = "Načítám…"
             reload()
         }
         tabTodo.setOnClickListener { switchTab(false) }
         tabSent.setOnClickListener { switchTab(true) }
-        tabServer.setOnClickListener { target?.let { showServerBrowser(it) { dlg.dismiss() } } }
+        serverRow.setOnClickListener { target?.let { showServerBrowser(it) { dlg.dismiss() } } }
 
         obsRunning = androidx.lifecycle.Observer { busy ->
             updateMainBtn()
