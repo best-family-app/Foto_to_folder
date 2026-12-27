@@ -1,1 +1,1 @@
-Na serveru bez tlačítka Smazat paměť (mezipaměť se obnovuje a maže sama); ruční vymazání je v O aplikaci.
+Nové fotky obsahují vložený náhled (EXIF) – miniatury na serveru se načtou skoro hned.
