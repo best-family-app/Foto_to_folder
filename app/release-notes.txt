@@ -1,1 +1,1 @@
-Nové tlačítko Galerie v horní řadě (vedle Nastavení) otevře správu fotek; vpravo nahoře je už jen počet fotek k odeslání (☁ n). V Galerii je „Procházet server ›“ samostatný řádek nad záložkami; když není co odeslat, tlačítko Odeslat vše se skryje a hláška je uprostřed seznamu.
+Na serveru: „+ Nová složka“ (s volbou Hned fotit sem) a přejmenování prázdné složky podržením. Jen uvnitř složky z nastavení serveru; nic se nepřepíše ani nesmaže.
