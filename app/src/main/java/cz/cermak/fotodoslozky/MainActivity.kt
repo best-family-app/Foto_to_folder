@@ -1969,7 +1969,13 @@ class MainActivity : ComponentActivity() {
         }
         val status = TextView(this).apply {
             textSize = 13f; setTextColor(Ui.TEXT2)
-            setPadding(dp(20), 0, dp(20), dp(6))
+            setPadding(dp(20), 0, dp(8), dp(6))
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        }
+        // nová složka – jen uvnitř složky z nastavení serveru (výš ne: tam mohou ukládat jiné telefony)
+        val newDirBtn = TextView(this).apply {
+            text = "+ Nová složka"; textSize = 14f; setTextColor(ACCENT)
+            setPadding(dp(12), dp(4), dp(20), dp(8))
         }
         val grid = android.widget.GridView(this).apply {
             numColumns = 3
@@ -2309,7 +2315,11 @@ class MainActivity : ComponentActivity() {
                 setPadding(dp(20), 0, dp(12), dp(4))
                 addView(crumb)
             })
-            addView(status)
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(status); addView(newDirBtn)
+            })
             val gridH = (resources.displayMetrics.heightPixels * 0.62f).toInt()
             addView(grid, LinearLayout.LayoutParams(-1, gridH))
         }
@@ -2322,7 +2332,10 @@ class MainActivity : ComponentActivity() {
             .pauseCamera { session.close() }
         // Fotit sem: fotky se budou ukládat do stejnojmenné podsložky a odešlou se přesně do této složky na serveru
         val shootBtn = bdlg.getButton(AlertDialog.BUTTON_NEUTRAL)
-        shootStateListener = { shootBtn.isEnabled = relToServerBase() != null }
+        shootStateListener = {
+            shootBtn.isEnabled = relToServerBase() != null
+            newDirBtn.visibility = if (relToServerBase() != null) View.VISIBLE else View.GONE
+        }
         shootStateListener?.invoke()
         shootBtn.setOnClickListener {
             val rel = relToServerBase() ?: return@setOnClickListener
@@ -2333,6 +2346,117 @@ class MainActivity : ComponentActivity() {
             bdlg.dismiss()
             onShoot?.invoke()
         }
+        fun joinRel(a: String, b: String) = if (a.isEmpty()) b else "$a/$b"
+
+        /** Okno s názvem složky; [ok] dostane platný název a vrací true = zavřít okno. */
+        fun nameDialog(title: String, initial: String, okText: String, shootOption: Boolean, ok: (String, Boolean) -> Unit) {
+            val input = android.widget.EditText(this).apply {
+                setText(initial); setSelection(initial.length)
+                setSingleLine(true)
+                hint = "Název složky"
+            }
+            val shootBox = android.widget.CheckBox(this).apply {
+                text = "Hned fotit sem"; isChecked = true
+                visibility = if (shootOption) View.VISIBLE else View.GONE
+            }
+            val err = TextView(this).apply { textSize = 13f; setTextColor(Color.rgb(0xFF, 0x8A, 0x80)); visibility = View.GONE }
+            val v = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(24), dp(4), dp(24), 0)
+                addView(input); addView(err); addView(shootBox)
+            }
+            val d = AlertDialog.Builder(this)
+                .setCustomTitle(xTitle(title))
+                .setView(v)
+                .setPositiveButton(okText, null)
+                .setNegativeButton("Zrušit", null)
+                .show()
+                .pauseCamera()
+            d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val n = input.text.toString().trim()
+                val problem = when {
+                    n.isEmpty() -> "Zadej název."
+                    n == "." || n == ".." || n.startsWith(".") -> "Název nesmí začínat tečkou."
+                    Regex("[\\\\/:*?\"<>|]").containsMatchIn(n) -> "Nepovolené znaky: \\ / : * ? \" < > |"
+                    n.endsWith(".") -> "Název nesmí končit tečkou."
+                    n.length > 100 -> "Název je moc dlouhý."
+                    n == initial -> "Název je stejný."
+                    entries.any { it.name.equals(n, ignoreCase = true) } -> "„$n“ už v této složce je."
+                    else -> null
+                }
+                if (problem != null) { err.text = problem; err.visibility = View.VISIBLE; return@setOnClickListener }
+                d.dismiss()
+                ok(n, shootBox.isChecked)
+            }
+        }
+
+        newDirBtn.setOnClickListener {
+            val rel = relToServerBase() ?: return@setOnClickListener
+            nameDialog("Nová složka", "", "Vytvořit", true) { name, shootHere ->
+                val dir = path
+                status.text = "Vytvářím složku…"
+                session.submit({ up2 ->
+                    up2.mkdir(dir, name)
+                    runOnUiThread {
+                        if (shootHere) {
+                            val target = joinRel(rel, name)
+                            setSub(target)
+                            Toast.makeText(this, "Složka vytvořena. Fotky se budou ukládat do: $target", Toast.LENGTH_LONG).show()
+                            bdlg.dismiss()
+                            onShoot?.invoke()
+                        } else {
+                            if (path == dir) { path = joinRel(dir, name); load() }
+                        }
+                    }
+                }) { e -> runOnUiThread { status.text = "Složku nelze vytvořit: ${e.message ?: e.javaClass.simpleName}" } }
+            }
+        }
+
+        // přejmenovat (podržením) – jen prázdnou složku uvnitř složky z nastavení serveru
+        grid.setOnItemLongClickListener { _, _, pos, _ ->
+            val e = entries.getOrNull(pos) ?: return@setOnItemLongClickListener false
+            if (!e.isDir) return@setOnItemLongClickListener false
+            val rel = relToServerBase()
+            if (rel == null) {
+                Toast.makeText(this, "Nad složkou z nastavení serveru se složky nemění.", Toast.LENGTH_SHORT).show()
+                return@setOnItemLongClickListener true
+            }
+            val oldRel = joinRel(rel, e.name)
+            // v telefonu nesmí být ve stejné složce fotky (jinak by se odeslaly do původního názvu)
+            val localDir: DocumentFile? = runCatching {
+                var d = treeDir()
+                for (part in oldRel.split('/')) d = d?.findFile(part.safe())?.takeIf { it.isDirectory }
+                d
+            }.getOrNull()
+            if (localDir != null && localDir.listFiles().isNotEmpty()) {
+                AlertDialog.Builder(this)
+                    .setCustomTitle(xTitle("Nejde přejmenovat"))
+                    .setMessage("Složka ${e.name} má v telefonu fotky. Po přejmenování jen na serveru by se odeslaly znovu do původního názvu.")
+                    .setPositiveButton("OK", null)
+                    .show()
+                    .pauseCamera()
+                return@setOnItemLongClickListener true
+            }
+            nameDialog("Přejmenovat složku", e.name, "Přejmenovat", false) { name, _ ->
+                val dir = path
+                status.text = "Přejmenovávám…"
+                session.submit({ up2 ->
+                    val inside = up2.list(joinRel(dir, e.name))
+                    if (inside.isNotEmpty()) throw IllegalStateException("složka není prázdná (přejmenovat jde jen prázdnou složku)")
+                    up2.renameDir(dir, e.name, name)
+                    runOnUiThread {
+                        val newRel = joinRel(rel, name)
+                        // prázdná složka v telefonu i nastavená podsložka pro focení jdou s ní
+                        localDir?.let { runCatching { it.renameTo(name.safe()) } }
+                        val cur = prefs.getString(KEY_SUB, "")!!.trim()
+                        if (cur == oldRel || cur.startsWith("$oldRel/")) setSub(newRel + cur.removePrefix(oldRel))
+                        if (path == dir) load()
+                    }
+                }) { ex -> runOnUiThread { status.text = "Nelze přejmenovat: ${ex.message ?: ex.javaClass.simpleName}" } }
+            }
+            true
+        }
+
         // Zpět o úroveň výš (okno nezavírá); ve výchozí složce neaktivní
         val backBtn = bdlg.getButton(AlertDialog.BUTTON_POSITIVE)
         backBtn.setOnClickListener { up.performClick() }

@@ -231,6 +231,10 @@ interface Uploader {
     fun head(subDir: String, fileName: String, max: Int): ByteArray
     /** Vytvoří cílovou složku, zapíše a smaže zkušební soubor. */
     fun probe()
+    /** Vytvoří složku [name] ve složce [subDir]; když už existuje (složka i soubor), IOException – nic nepřepíše. */
+    fun mkdir(subDir: String, name: String)
+    /** Přejmenuje složku [from] → [to] ve složce [subDir]; když cíl existuje, IOException – nic nepřepíše. */
+    fun renameDir(subDir: String, from: String, to: String)
 }
 
 /** Položka ve složce na serveru. */
@@ -411,6 +415,22 @@ object Smb {
             ).use { it.outputStream.use { o -> o.write("ok".toByteArray()) } }
             share.rm(p)
         }
+
+        override fun mkdir(subDir: String, name: String) {
+            val p = join(cfg.basePath, subDir, name)
+            if (share.folderExists(p) || share.fileExists(p)) throw IOException("„$name“ už existuje")
+            share.mkdir(p)
+        }
+
+        override fun renameDir(subDir: String, from: String, to: String) {
+            val src = join(cfg.basePath, subDir, from)
+            val dst = join(cfg.basePath, subDir, to)
+            if (share.folderExists(dst) || share.fileExists(dst)) throw IOException("„$to“ už existuje")
+            share.openDirectory(
+                src, setOf(AccessMask.DELETE, AccessMask.GENERIC_READ), null,
+                SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN, null
+            ).use { it.rename(dst) }
+        }
     }
 }
 
@@ -545,6 +565,26 @@ object Ftp {
                 throw IOException("Zkušební zápis selhal: ${c.replyString.trim()}")
             c.deleteFile(name)
         }
+
+        /** Existuje složka nebo soubor s plnou cestou [p]? */
+        private fun existsPath(p: String): Boolean {
+            val cwd = c.printWorkingDirectory()
+            val dir = c.changeWorkingDirectory(p)
+            if (dir && cwd != null) c.changeWorkingDirectory(cwd)
+            return dir || runCatching { c.sendCommand("SIZE", p) == 213 }.getOrDefault(false)
+        }
+
+        override fun mkdir(subDir: String, name: String) {
+            val p = dirPath(subDir).trimEnd('/') + "/" + name
+            if (existsPath(p)) throw IOException("„$name“ už existuje")
+            if (!c.makeDirectory(p)) throw IOException("Složku nelze vytvořit: ${c.replyString.trim()}")
+        }
+
+        override fun renameDir(subDir: String, from: String, to: String) {
+            val d = dirPath(subDir).trimEnd('/')
+            if (existsPath("$d/$to")) throw IOException("„$to“ už existuje")
+            if (!c.rename("$d/$from", "$d/$to")) throw IOException("Přejmenování selhalo: ${c.replyString.trim()}")
+        }
     }
 }
 
@@ -660,6 +700,18 @@ object Sftp {
             val p = "$dir/.foto_do_slozky_test"
             ch.put(ByteArrayInputStream("ok".toByteArray()), p, ChannelSftp.OVERWRITE)
             ch.rm(p)
+        }
+
+        override fun mkdir(subDir: String, name: String) {
+            val p = dirPath(subDir).trimEnd('/') + "/" + name
+            if (exists(p)) throw IOException("„$name“ už existuje")
+            ch.mkdir(p)
+        }
+
+        override fun renameDir(subDir: String, from: String, to: String) {
+            val d = dirPath(subDir).trimEnd('/')
+            if (exists("$d/$to")) throw IOException("„$to“ už existuje")
+            ch.rename("$d/$from", "$d/$to")
         }
     }
 }
