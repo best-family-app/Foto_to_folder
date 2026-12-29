@@ -334,11 +334,7 @@ class MainActivity : ComponentActivity() {
             ?: if (prefs.getBoolean(KEY_VIDEO_MODE, false)) Mode.VIDEO else Mode.PHOTO
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        WindowInsetsControllerCompat(window, window.decorView).apply {
-            hide(WindowInsetsCompat.Type.systemBars())
-            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        }
+        keepNavBar(window, preview.parent as View)
 
         setupShutter()
         settingsBtn.setOnClickListener { showSettings() }
@@ -1496,6 +1492,25 @@ class MainActivity : ComponentActivity() {
         proValue.text = items.firstOrNull { it.first == proSelKey() }?.second ?: ""
     }
 
+    /**
+     * Dolní navigační lišta (Zpět / Přehled / Domů) stále vidět, horní stavový řádek skrytý
+     * (jako fotoaparát Samsungu). Obsah [content] se odsadí nad navigační lištu.
+     */
+    private fun keepNavBar(w: android.view.Window, content: View) {
+        WindowCompat.setDecorFitsSystemWindows(w, false)
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(content) { v, insets ->
+            val nb = insets.getInsets(WindowInsetsCompat.Type.navigationBars())
+            v.setPadding(nb.left, 0, nb.right, nb.bottom)
+            insets
+        }
+        WindowInsetsControllerCompat(w, w.decorView).apply {
+            show(WindowInsetsCompat.Type.navigationBars())
+            hide(WindowInsetsCompat.Type.statusBars())
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+        androidx.core.view.ViewCompat.requestApplyInsets(content)
+    }
+
     // ---------- focení ----------
 
     /** Zastaví obraz (poslední snímek náhledu) a ukáže text; náhled se rozběhne v [hideBusy]. */
@@ -2224,13 +2239,7 @@ class MainActivity : ComponentActivity() {
                 adapter.notifyDataSetChanged()   // dotáhnout miniatury
             }
             dlg.show()
-            dlg.window?.let { w ->
-                WindowCompat.setDecorFitsSystemWindows(w, false)
-                WindowInsetsControllerCompat(w, w.decorView).apply {
-                    hide(WindowInsetsCompat.Type.systemBars())
-                    systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                }
-            }
+            dlg.window?.let { w -> keepNavBar(w, root) }
             show()
         }
 
@@ -3236,14 +3245,8 @@ class MainActivity : ComponentActivity() {
             viewerRefresh = { if (dlg.isShowing) show() }
             dlg.setOnDismissListener { viewerRefresh = null }
             dlg.show()
-            // jako hlavní obrazovka: skrýt systémové lišty (vrátí se švihnutím od okraje)
-            dlg.window?.let { w ->
-                WindowCompat.setDecorFitsSystemWindows(w, false)
-                WindowInsetsControllerCompat(w, w.decorView).apply {
-                    hide(WindowInsetsCompat.Type.systemBars())
-                    systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                }
-            }
+            // jako hlavní obrazovka: navigační lišta vidět, stavový řádek skrytý
+            dlg.window?.let { w -> keepNavBar(w, root) }
             show()
         }
 
