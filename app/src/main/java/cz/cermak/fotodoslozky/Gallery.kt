@@ -32,6 +32,8 @@ class SquareFrame(context: Context) : FrameLayout(context) {
  */
 class ZoomImageView(context: Context) : ImageView(context) {
     var onSwipe: ((Int) -> Unit)? = null      // +1 další, -1 předchozí
+    /** Je v daném směru další fotka? (+1 další, -1 předchozí); null = vždy ano. Na okraji jen mírný posun s odporem. */
+    var canSwipe: ((Int) -> Boolean)? = null
     var onTap: (() -> Unit)? = null
 
     private val m = Matrix()
@@ -41,7 +43,31 @@ class ZoomImageView(context: Context) : ImageView(context) {
     private var downY = 0f
     private var multiTouch = false
     private var swiped = false
-    private var dragged = 0f
+    private var dragged = 0f      // o kolik je fotka posunutá do strany
+    private var rawDrag = 0f      // skutečný posun prstu
+    private var springAnim: android.animation.ValueAnimator? = null
+
+    private fun allowed(dir: Int) = canSwipe?.invoke(dir) != false
+
+    /** Plynulý návrat fotky na místo (okraj – jako Galerie Samsungu). */
+    private fun springBack() {
+        val from = dragged
+        dragged = 0f
+        springAnim?.cancel()
+        if (from == 0f) return
+        var last = from
+        springAnim = android.animation.ValueAnimator.ofFloat(from, 0f).apply {
+            duration = 220
+            interpolator = android.view.animation.DecelerateInterpolator()
+            addUpdateListener {
+                val v = it.animatedValue as Float
+                m.postTranslate(v - last, 0f)
+                last = v
+                imageMatrix = m
+            }
+            start()
+        }
+    }
 
     init {
         scaleType = ScaleType.MATRIX
@@ -110,9 +136,13 @@ class ZoomImageView(context: Context) : ImageView(context) {
                 m.postTranslate(-dx, -dy)
                 clamp()
             } else if (!multiTouch) {
-                // fotka jde za prstem do strany
-                m.postTranslate(-dx, 0f)
-                dragged -= dx
+                // fotka jde za prstem do strany; kde už další fotka není, jen mírně a ztuha
+                rawDrag -= dx
+                val dir = if (rawDrag < 0) 1 else -1
+                val target = if (rawDrag != 0f && !allowed(dir))
+                    Math.signum(rawDrag) * min(abs(rawDrag) * 0.3f, width / 8f) else rawDrag
+                m.postTranslate(target - dragged, 0f)
+                dragged = target
                 imageMatrix = m
             }
             return true
@@ -120,8 +150,10 @@ class ZoomImageView(context: Context) : ImageView(context) {
 
         override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
             if (zoom <= 1.01f && !multiTouch && abs(vx) > abs(vy) && abs(vx) > 600) {
+                val dir = if (vx < 0) 1 else -1
+                if (!allowed(dir)) return false
                 swiped = true
-                onSwipe?.invoke(if (vx < 0) 1 else -1)
+                onSwipe?.invoke(dir)
                 return true
             }
             return false
@@ -146,7 +178,8 @@ class ZoomImageView(context: Context) : ImageView(context) {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX = event.x; downY = event.y
-                multiTouch = false; swiped = false; dragged = 0f
+                if (springAnim?.isRunning == true) { springAnim?.cancel(); fit() }
+                multiTouch = false; swiped = false; dragged = 0f; rawDrag = 0f
             }
             MotionEvent.ACTION_POINTER_DOWN -> multiTouch = true
         }
@@ -156,13 +189,15 @@ class ZoomImageView(context: Context) : ImageView(context) {
             val dx = event.x - downX
             val dy = event.y - downY
             if (!swiped && zoom <= 1.01f && !multiTouch && event.actionMasked == MotionEvent.ACTION_UP &&
-                abs(dx) > width / 4f && abs(dx) > abs(dy) * 1.5f
+                abs(dx) > width / 4f && abs(dx) > abs(dy) * 1.5f && allowed(if (dx < 0) 1 else -1)
             ) {
                 swiped = true
                 onSwipe?.invoke(if (dx < 0) 1 else -1)
             }
-            // bez přechodu na jinou fotku vrátit fotku na místo
-            if (zoom <= 1.01f && dragged != 0f) { dragged = 0f; fit() }
+            // bez přechodu na jinou fotku vrátit fotku plynule na místo
+            if (zoom <= 1.01f && dragged != 0f) {
+                if (swiped) { dragged = 0f; fit() } else springBack()
+            }
         }
         return true
     }

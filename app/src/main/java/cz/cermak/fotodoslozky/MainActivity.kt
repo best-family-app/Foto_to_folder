@@ -222,6 +222,19 @@ class MainActivity : ComponentActivity() {
     private val thumbExecutor: ExecutorService = Executors.newFixedThreadPool(2)
     private val pending = AtomicInteger(0)
     private var shots = 0
+    /** Počet fotek a videí v aktuální složce (zobrazuje se nahoře); -1 = ještě nespočítáno. */
+    private var folderPhotos = -1
+    private var folderVideos = 0
+    private var lowSpaceWarned = false
+    /** Poslední známá poloha (jen když je v Nastavení zapnutá). */
+    @Volatile private var gpsLocation: android.location.Location? = null
+    private val gpsListener = object : android.location.LocationListener {
+        override fun onLocationChanged(loc: android.location.Location) { gpsLocation = loc }
+        override fun onProviderEnabled(provider: String) {}
+        override fun onProviderDisabled(provider: String) {}
+        @Deprecated("Deprecated in Java")
+        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+    }
     private var videos = 0
     private val subDirCache = HashMap<String, DocumentFile>()
     private val ui = Handler(Looper.getMainLooper())
@@ -237,6 +250,20 @@ class MainActivity : ComponentActivity() {
 
     // oznámení s průběhem odesílání (Android 13+); bez něj odesílání běží dál, jen bez oznámení
     private val askNotif = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    private var onLocationResult: ((Boolean) -> Unit)? = null
+    private val askLocation = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+        val ok = res.values.any { it }
+        onLocationResult?.invoke(ok)
+        onLocationResult = null
+    }
+
+    private val exportSettings = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
+        if (uri != null) doExportSettings(uri)
+    }
+    private val importSettings = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) confirmImportSettings(uri)
+    }
 
     private val askAudio = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (!ok) lastText.text = "Bez povolení mikrofonu se videa nahrají bez zvuku."
@@ -377,6 +404,7 @@ class MainActivity : ComponentActivity() {
         folderText.setOnClickListener { showSubfolderPicker() }
         SyncStore.pending.observe(this) { updateUploadBtn() }
         SyncStore.newest.observe(this) { onNewestChanged(it) }
+        SyncStore.changed.observe(this) { refreshFolderCount() }
         SyncStore.running.observe(this) { updateUploadBtn() }
         SyncStore.progress.observe(this) { updateUploadBtn() }
         SyncStore.status.observe(this) { msg -> if (msg != null) lastText.text = msg }
@@ -477,14 +505,20 @@ class MainActivity : ComponentActivity() {
             }
         }
         refreshUpdatePill()
+        resumeUpdateDownload()
         loadNewestThumb()
         updateFolderLabel()
         refreshPending()
         if (prefs.getBoolean(KEY_LEVEL, false)) level.start() else level.stop()
+        startGps()
+        // automatické odesílání (pokud je zapnuté) – naplánovat, kdyby plán chyběl
+        if (prefs.getBoolean(KEY_AUTO_UPLOAD, false)) SyncStore.scheduleAuto(this, true)
     }
 
     override fun onPause() {
         runCatching { (getSystemService(SENSOR_SERVICE) as android.hardware.SensorManager).unregisterListener(lightListener) }
+        stopGps()
+        ui.removeCallbacks(updPoll)
         if (leverActive) stopLever()
         level.stop()
         cancelCountdown()
@@ -1513,6 +1547,208 @@ class MainActivity : ComponentActivity() {
         androidx.core.view.ViewCompat.requestApplyInsets(content)
     }
 
+    // ---------- poloha (GPS) – jen když je zapnutá ----------
+
+    private fun gpsAllowed() =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    /** Poloha do fotky / videa; null = vypnuto, bez povolení nebo neznámá (starší než 10 min se nepoužije). */
+    private fun currentGps(): android.location.Location? {
+        if (!prefs.getBoolean(KEY_GPS, false) || !gpsAllowed()) return null
+        val l = gpsLocation ?: return null
+        return if (System.currentTimeMillis() - l.time < 10 * 60 * 1000L) l else null
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startGps() {
+        if (!prefs.getBoolean(KEY_GPS, false) || !gpsAllowed()) return
+        val lm = getSystemService(LOCATION_SERVICE) as android.location.LocationManager
+        for (p in listOf(android.location.LocationManager.GPS_PROVIDER, android.location.LocationManager.NETWORK_PROVIDER)) {
+            runCatching {
+                if (lm.isProviderEnabled(p)) {
+                    lm.getLastKnownLocation(p)?.let { l -> if (gpsLocation == null || l.time > gpsLocation!!.time) gpsLocation = l }
+                    lm.requestLocationUpdates(p, 10_000L, 10f, gpsListener, mainLooper)
+                }
+            }
+        }
+    }
+
+    private fun stopGps() {
+        runCatching { (getSystemService(LOCATION_SERVICE) as android.location.LocationManager).removeUpdates(gpsListener) }
+    }
+
+    /** Přepínač Poloha: při zapnutí si řekne o povolení; bez povolení zůstane vypnutý. */
+    private fun gpsSwitchRow(list: LinearLayout) {
+        val sw = android.widget.Switch(this).apply { isChecked = prefs.getBoolean(KEY_GPS, false) && gpsAllowed() }
+        val (r, sum) = Ui.card(this, R.drawable.ic_location, "Ukládat polohu do fotek a videí", sw)
+        sum.text = "Na mapě v galerii (např. Synology Photos) – ve výchozím stavu vypnuto"
+        sw.setOnCheckedChangeListener { _, on ->
+            if (!on) {
+                prefs.edit().putBoolean(KEY_GPS, false).apply()
+                stopGps(); gpsLocation = null
+                return@setOnCheckedChangeListener
+            }
+            if (gpsAllowed()) {
+                prefs.edit().putBoolean(KEY_GPS, true).apply(); startGps()
+            } else {
+                onLocationResult = { ok ->
+                    if (ok) { prefs.edit().putBoolean(KEY_GPS, true).apply(); startGps() }
+                    else {
+                        sw.isChecked = false
+                        Toast.makeText(this, "Bez povolení polohy se poloha neukládá.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                askLocation.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+            }
+        }
+        r.setOnClickListener { sw.toggle() }
+        list.addView(r)
+    }
+
+    // ---------- počet fotek ve složce a volné místo ----------
+
+    /** Spočítá fotky a videa v aktuální složce (jedním dotazem) a zkontroluje volné místo v telefonu. */
+    private fun refreshFolderCount() {
+        ioExecutor.execute {
+            var ph = 0; var vi = 0
+            runCatching {
+                val treeUri = treeUri() ?: return@runCatching
+                var dir: DocumentFile? = DocumentFile.fromTreeUri(this, treeUri)
+                val sub = subName()
+                if (sub.isNotEmpty()) for (part in sub.split('/')) dir = dir?.findFile(part)?.takeIf { it.isDirectory }
+                val d = dir ?: return@runCatching
+                val children = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(
+                    treeUri, android.provider.DocumentsContract.getDocumentId(d.uri)
+                )
+                contentResolver.query(children, arrayOf(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c ->
+                    while (c.moveToNext()) {
+                        val n = (c.getString(0) ?: "").lowercase()
+                        when {
+                            n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".heic") || n.endsWith(".png") -> ph++
+                            n.endsWith(".mp4") || n.endsWith(".mov") -> vi++
+                        }
+                    }
+                }
+            }
+            val free = runCatching { android.os.StatFs(android.os.Environment.getDataDirectory().path).availableBytes }.getOrDefault(Long.MAX_VALUE)
+            runOnUiThread {
+                folderPhotos = ph; folderVideos = vi
+                updateCount()
+                // málo místa: upozornit jednou (znovu až po uvolnění a novém zaplnění)
+                if (free < 500L * 1024 * 1024) {
+                    if (!lowSpaceWarned) {
+                        lowSpaceWarned = true
+                        val msg = "⚠ V telefonu zbývá jen ${fmtSize(free)} místa – fotky se brzy nebudou mít kam uložit."
+                        lastText.text = msg
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    }
+                } else if (free > 1024L * 1024 * 1024) lowSpaceWarned = false
+            }
+        }
+    }
+
+    // ---------- přenos nastavení do druhého telefonu ----------
+
+    private fun showTransferSettings() {
+        AlertDialog.Builder(this)
+            .setCustomTitle(xTitle("Přenést nastavení"))
+            .setMessage("Uloží servery a nastavení aplikace do souboru (bez hesel a bez složky v telefonu). " +
+                "Soubor pošli do druhého telefonu a tam ho načti; hesla k serverům a složku pak doplníš.")
+            .setPositiveButton("Uložit do souboru") { _, _ -> exportSettings.launch("foto-do-slozky-nastaveni.json") }
+            .setNeutralButton("Načíst ze souboru") { _, _ -> importSettings.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }
+            .show()
+            .pauseCamera()
+    }
+
+    /** Klíče, které se nepřenáší (složka v telefonu, stav procházení a aktualizací…). */
+    private fun transferable(key: String) = key != KEY_TREE && !key.startsWith("browse") &&
+        key !in setOf(KEY_UPD_DL, KEY_UPD_DL_NAME, KEY_HINT_COUNT, KEY_NOTIF_ASKED, KEY_LAST_PRUNE)
+
+    private fun doExportSettings(uri: Uri) {
+        runCatching {
+            val servers = org.json.JSONArray()
+            ServerSettings.all(this).forEach { servers.put(it.copy(password = "").toJson()) }
+            val p = org.json.JSONObject()
+            for ((k, v) in prefs.all) {
+                if (!transferable(k) || v == null) continue
+                val t = when (v) { is Boolean -> "b"; is Int -> "i"; is Long -> "l"; is Float -> "f"; is String -> "s"; else -> continue }
+                p.put(k, org.json.JSONObject().put("t", t).put("v", v))
+            }
+            val o = org.json.JSONObject()
+                .put("app", "FotoDoSlozky").put("format", 1)
+                .put("servers", servers)
+                .put("active", ServerSettings.activeId(this) ?: "")
+                .put("prefs", p)
+            contentResolver.openOutputStream(uri, "wt")?.use { it.write(o.toString(2).toByteArray()) }
+                ?: throw IllegalStateException("soubor nejde zapsat")
+        }.onSuccess {
+            Toast.makeText(this, "Nastavení uloženo (bez hesel).", Toast.LENGTH_LONG).show()
+        }.onFailure {
+            Toast.makeText(this, "Uložení selhalo: ${it.message ?: it.javaClass.simpleName}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun confirmImportSettings(uri: Uri) {
+        AlertDialog.Builder(this)
+            .setCustomTitle(xTitle("Načíst nastavení?"))
+            .setMessage("Servery ze souboru se přidají (stejné se aktualizují, uložená hesla zůstanou). " +
+                "Ostatní nastavení aplikace se přepíše podle souboru.")
+            .setPositiveButton("Načíst") { _, _ -> doImportSettings(uri) }
+            .setNegativeButton("Zrušit", null)
+            .show()
+            .pauseCamera()
+    }
+
+    private fun doImportSettings(uri: Uri) {
+        runCatching {
+            val text = contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
+                ?: throw IllegalStateException("soubor nejde přečíst")
+            val o = org.json.JSONObject(text)
+            if (o.optString("app") != "FotoDoSlozky") throw IllegalStateException("to není soubor s nastavením Foto do složky")
+            val servers = o.optJSONArray("servers") ?: org.json.JSONArray()
+            var missingPwd = 0
+            for (i in 0 until servers.length()) {
+                val cfg = ServerCfg.fromJson(servers.getJSONObject(i))
+                val old = ServerSettings.byId(this, cfg.id)
+                val pwd = old?.password ?: ""
+                if (pwd.isEmpty() && cfg.user.isNotEmpty()) missingPwd++
+                ServerSettings.save(this, cfg.copy(password = pwd))
+            }
+            o.optString("active").takeIf { it.isNotEmpty() && ServerSettings.byId(this, it) != null }
+                ?.let { ServerSettings.setActive(this, it) }
+            val p = o.optJSONObject("prefs")
+            if (p != null) {
+                val e = prefs.edit()
+                for (k in p.keys()) {
+                    if (!transferable(k)) continue
+                    val j = p.getJSONObject(k)
+                    when (j.optString("t")) {
+                        "b" -> e.putBoolean(k, j.getBoolean("v"))
+                        "i" -> e.putInt(k, j.getInt("v"))
+                        "l" -> e.putLong(k, j.getLong("v"))
+                        "f" -> e.putFloat(k, j.getDouble("v").toFloat())
+                        "s" -> e.putString(k, j.getString("v"))
+                    }
+                }
+                e.apply()
+            }
+            missingPwd
+        }.onSuccess { missing ->
+            SyncStore.scheduleAuto(this, prefs.getBoolean(KEY_AUTO_UPLOAD, false))
+            if (prefs.getBoolean(KEY_GPS, false) && !gpsAllowed()) prefs.edit().putBoolean(KEY_GPS, false).apply()
+            subDirCache.clear()
+            updateFolderLabel()
+            refreshPending()
+            startCamera()
+            Toast.makeText(this,
+                "Nastavení načteno." + (if (missing > 0) " Doplň hesla k serverům (Nastavení → Servery)." else ""),
+                Toast.LENGTH_LONG).show()
+        }.onFailure {
+            Toast.makeText(this, "Načtení selhalo: ${it.message ?: it.javaClass.simpleName}", Toast.LENGTH_LONG).show()
+        }
+    }
+
     // ---------- focení ----------
 
     /** Zastaví obraz (poslední snímek náhledu) a ukáže text; náhled se rozběhne v [hideBusy]. */
@@ -1564,7 +1800,9 @@ class MainActivity : ComponentActivity() {
         if (longSave) showBusy("Ukládám…")
         // fotka nejdřív do paměti, vloží se do ní náhled (EXIF) a do složky se zapíše jednou
         val buf = java.io.ByteArrayOutputStream(6 * 1024 * 1024)
-        val opts = ImageCapture.OutputFileOptions.Builder(buf).build()
+        val opts = ImageCapture.OutputFileOptions.Builder(buf)
+            .setMetadata(ImageCapture.Metadata().apply { location = currentGps() })
+            .build()
         ic.takePicture(opts, ioExecutor, object : ImageCapture.OnImageSavedCallback {
             override fun onCaptureProcessProgressed(progress: Int) {
                 if (longSave) runOnUiThread { if (savingBusy) busyText.text = "Ukládám… $progress %" }
@@ -1723,7 +1961,8 @@ class MainActivity : ComponentActivity() {
 
         val wantAudio = prefs.getBoolean(KEY_AUDIO, true)
         val audioOk = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        var pendingRec = vc.output.prepareRecording(this, FileDescriptorOutputOptions.Builder(pfd).build())
+        var pendingRec = vc.output.prepareRecording(this,
+            FileDescriptorOutputOptions.Builder(pfd).apply { currentGps()?.let { setLocation(it) } }.build())
         if (wantAudio && audioOk) pendingRec = pendingRec.withAudioEnabled()
 
         vc.targetRotation = rotation
@@ -1847,6 +2086,7 @@ class MainActivity : ComponentActivity() {
         }
         serverReady = ServerSettings.active(this)?.isValid == true
         updateUploadBtn()
+        refreshFolderCount()
     }
 
     private fun recentSubs(): List<String> =
@@ -2231,6 +2471,7 @@ class MainActivity : ComponentActivity() {
                 list.getOrNull(idx + 1)?.takeIf { isImage(it.name) }?.let { fetchFull(it, RemoteSession.NEXT) {} }
             }
             img.onSwipe = { d -> val n = idx + d; if (n in list.indices) { idx = n; show() } }
+            img.canSwipe = { d -> (idx + d) in list.indices }
             img.onTap = { list.getOrNull(idx)?.takeIf { isVideo(it.name) }?.let { openVideo(it) } }
             close.setOnClickListener { dlg.dismiss() }
             dlg.setContentView(root)
@@ -3209,6 +3450,7 @@ class MainActivity : ComponentActivity() {
                 val n = idx + d
                 if (n in items.indices) { idx = n; curKey = items[n].uri.toString(); show() }
             }
+            img.canSwipe = { d -> sync(); (idx + d) in items.indices }
             img.onTap = {
                 val v = if (bottom.visibility == View.VISIBLE) View.GONE else View.VISIBLE
                 bottom.visibility = v
@@ -3612,6 +3854,8 @@ class MainActivity : ComponentActivity() {
 
     private fun updateCount() {
         val p = pending.get()
+        val shots = if (folderPhotos >= 0) folderPhotos else this.shots
+        val videos = if (folderPhotos >= 0) folderVideos else this.videos
         val photoWord = when {
             shots == 1 -> "fotka"
             shots in 2..4 -> "fotky"
@@ -3726,6 +3970,13 @@ class MainActivity : ComponentActivity() {
         list.addView(Ui.section(this, "Rychlé volby"))
         switchRow(R.drawable.ic_grid, "Mřížka", KEY_GRID) { updateTopBar() }
         switchRow(R.drawable.ic_level, "Vodováha", KEY_LEVEL) { on -> if (on) level.start() else level.stop() }
+        list.addView(Ui.section(this, "Další"))
+        switchRow(R.drawable.ic_cloud, "Odesílat automaticky při nabíjení na Wi-Fi", KEY_AUTO_UPLOAD) { on ->
+            SyncStore.scheduleAuto(this, on)
+            if (on) Toast.makeText(this, "Neodeslané fotky se odešlou samy, když bude telefon na nabíječce a na Wi-Fi.", Toast.LENGTH_LONG).show()
+        }
+        gpsSwitchRow(list)
+        row(R.drawable.ic_move, "Přenést nastavení", { "Do souboru a z něj – pro druhý telefon (bez hesel)" }) { showTransferSettings() }
         list.addView(Ui.section(this, "Aplikace"))
         row(R.drawable.ic_info, "O aplikaci", { "Foto do složky ${versionName()} · aktualizace" }) { showAbout() }
 
@@ -4101,50 +4352,107 @@ class MainActivity : ComponentActivity() {
         launchInstall(f)?.let { err -> Toast.makeText(this, "Instalaci nejde spustit: $err", Toast.LENGTH_LONG).show() }
     }
 
-    /** Stáhne APK na pozadí (pokračuje i po zavření okna). Instalace se spustí jen se souhlasem. */
+    /** Dočasný soubor stahování (složka aplikace, kam smí zapisovat systémový Správce stahování). */
+    private fun updateTmpFile(): java.io.File? =
+        getExternalFilesDir("update")?.let { java.io.File(it, "FotoDoSlozky-dl.apk") }
+
+    /**
+     * Stáhne APK přes systémového Správce stahování (DownloadManager): běží i po zavření aplikace,
+     * po výpadku sítě pokračuje, průběh je v oznámení. Instalace se spustí jen se souhlasem.
+     */
     private fun startUpdateDownload(u: UpdateInfo) {
         if (updDownloading) return
+        updError = null
+        try {
+            val tmp = updateTmpFile() ?: throw IllegalStateException("úložiště není dostupné")
+            tmp.parentFile?.mkdirs()
+            if (tmp.exists()) tmp.delete()
+            val dm = getSystemService(DOWNLOAD_SERVICE) as android.app.DownloadManager
+            val req = android.app.DownloadManager.Request(Uri.parse(UPDATE_APK_URL))
+                .setTitle("Foto do složky ${u.name}")
+                .setDescription("Aktualizace aplikace")
+                .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE)
+                .setDestinationUri(Uri.fromFile(tmp))
+            val id = dm.enqueue(req)
+            prefs.edit().putLong(KEY_UPD_DL, id).putString(KEY_UPD_DL_NAME, u.name).apply()
+        } catch (e: Exception) {
+            updError = "Stažení nejde spustit: ${e.message ?: e.javaClass.simpleName}"
+            updListener?.invoke()
+            return
+        }
         updDownloading = true
         updPct = 0
-        updError = null
         updListener?.invoke()
         refreshUpdatePill()
-        Thread {
-            try {
-                val dir = java.io.File(cacheDir, "update").apply { mkdirs() }
-                val f = updateApkFile()
-                // stahovat do dočasného souboru, aby po přerušení nezůstal neúplný instalační soubor
-                val part = java.io.File(dir, "FotoDoSlozky.apk.part")
-                val c = httpGet(UPDATE_APK_URL)
-                try {
-                    val total = c.contentLengthLong
-                    var read = 0L
-                    c.inputStream.use { inp ->
-                        part.outputStream().use { out ->
-                            val buf = ByteArray(64 * 1024)
-                            while (true) {
-                                val n = inp.read(buf)
-                                if (n < 0) break
-                                out.write(buf, 0, n)
-                                read += n
-                                val pct = if (total > 0) (read * 100 / total).toInt() else 0
-                                if (pct != updPct) {
-                                    updPct = pct
-                                    runOnUiThread {
-                                        updListener?.invoke()
-                                        refreshUpdatePill()
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } finally {
-                    c.disconnect()
+        ui.removeCallbacks(updPoll)
+        ui.post(updPoll)
+    }
+
+    /** Po návratu do aplikace: pokračovat ve sledování stahování (mohlo mezitím doběhnout). */
+    private fun resumeUpdateDownload() {
+        if (prefs.getLong(KEY_UPD_DL, -1L) < 0) return
+        updDownloading = true
+        ui.removeCallbacks(updPoll)
+        ui.post(updPoll)
+    }
+
+    /** Průběh stahování ze Správce stahování (jen když je aplikace otevřená). */
+    private val updPoll: Runnable = object : Runnable {
+        override fun run() {
+            val id = prefs.getLong(KEY_UPD_DL, -1L)
+            if (id < 0) { updDownloading = false; return }
+            val dm = getSystemService(DOWNLOAD_SERVICE) as android.app.DownloadManager
+            val c = runCatching { dm.query(android.app.DownloadManager.Query().setFilterById(id)) }.getOrNull()
+            if (c == null || !c.moveToFirst()) {
+                c?.close()
+                prefs.edit().remove(KEY_UPD_DL).apply()
+                updDownloading = false
+                updError = "Stahování bylo zrušeno."
+                updListener?.invoke(); refreshUpdatePill()
+                return
+            }
+            val st = c.getInt(c.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_STATUS))
+            val got = c.getLong(c.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+            val total = c.getLong(c.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+            val reason = c.getInt(c.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_REASON))
+            c.close()
+            when (st) {
+                android.app.DownloadManager.STATUS_SUCCESSFUL -> finishUpdateDownload(id)
+                android.app.DownloadManager.STATUS_FAILED -> {
+                    runCatching { dm.remove(id) }
+                    prefs.edit().remove(KEY_UPD_DL).apply()
+                    updDownloading = false
+                    updError = "Stažení selhalo (kód $reason). Zkus to znovu."
+                    updListener?.invoke(); refreshUpdatePill()
                 }
+                else -> {
+                    val pct = if (total > 0) (got * 100 / total).toInt().coerceIn(0, 100) else 0
+                    if (pct != updPct) { updPct = pct; updListener?.invoke(); refreshUpdatePill() }
+                    ui.postDelayed(this, 700)
+                }
+            }
+        }
+    }
+
+    /** Stažený soubor přesunout k instalaci (jako dřív) a nabídnout instalaci. */
+    private fun finishUpdateDownload(id: Long) {
+        val name = prefs.getString(KEY_UPD_DL_NAME, "") ?: ""
+        prefs.edit().remove(KEY_UPD_DL).apply()
+        ioExecutor.execute {
+            val res = runCatching {
+                val tmp = updateTmpFile() ?: throw IllegalStateException("soubor nenalezen")
+                val f = updateApkFile()
+                f.parentFile?.mkdirs()
+                val part = java.io.File(f.parentFile, "FotoDoSlozky.apk.part")
+                tmp.inputStream().use { inp -> part.outputStream().use { inp.copyTo(it, 64 * 1024) } }
                 if (f.exists()) f.delete()
                 if (!part.renameTo(f)) throw java.io.IOException("soubor nejde uložit")
-                runOnUiThread {
-                    updDownloading = false
+                f
+            }
+            runCatching { (getSystemService(DOWNLOAD_SERVICE) as android.app.DownloadManager).remove(id) }   // smaže i dočasný soubor
+            runOnUiThread {
+                updDownloading = false
+                res.onSuccess { f ->
                     val open = updListener
                     if (open != null) {
                         // okno je otevřené → rovnou instalace
@@ -4152,19 +4460,15 @@ class MainActivity : ComponentActivity() {
                         launchInstall(f)?.let { err -> updError = "Instalaci nejde spustit: $err"; open() }
                     } else {
                         // okno je zavřené → nepřerušovat focení, jen hláška a štítek ⬆ nahoře
-                        Toast.makeText(this, "Aktualizace ${u.name} stažená – ťukni na ⬆ nahoře", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, "Aktualizace $name stažená – ťukni na ⬆ nahoře", Toast.LENGTH_LONG).show()
                     }
-                    refreshUpdatePill()
-                }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    updDownloading = false
+                }.onFailure { e ->
                     updError = "Stažení selhalo: ${e.message ?: e.javaClass.simpleName}"
                     updListener?.invoke()
-                    refreshUpdatePill()
                 }
+                refreshUpdatePill()
             }
-        }.start()
+        }
     }
 
     /** O aplikaci: verze a aktualizace z GitHubu (stažení APK a systémová instalace). */
@@ -4540,6 +4844,10 @@ class MainActivity : ComponentActivity() {
         const val KEY_RECENT_SUBS = "recentSubs"
         const val KEY_LAST_PRUNE = "lastPrune"
         const val KEY_SUB_IN_NAME = "subInName"
+        const val KEY_AUTO_UPLOAD = "autoUpload"
+        const val KEY_GPS = "gps"
+        const val KEY_UPD_DL = "updDownloadId"
+        const val KEY_UPD_DL_NAME = "updDownloadName"
         const val UPDATE_INFO_URL = "https://github.com/best-family-app/Foto_to_folder/releases/download/latest/version.json"
         const val UPDATE_APK_URL = "https://github.com/best-family-app/Foto_to_folder/releases/download/latest/FotoDoSlozky.apk"
     }

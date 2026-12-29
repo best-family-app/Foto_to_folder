@@ -1088,6 +1088,49 @@ object SyncStore {
         WorkManager.getInstance(ctx.applicationContext)
             .enqueueUniqueWork(WORK, ExistingWorkPolicy.APPEND_OR_REPLACE, req)
     }
+
+    const val WORK_AUTO = "auto_upload"
+
+    /** Jen při nabíjení a na Wi-Fi (neměřená síť). */
+    fun autoConstraints(): androidx.work.Constraints = androidx.work.Constraints.Builder()
+        .setRequiredNetworkType(androidx.work.NetworkType.UNMETERED)
+        .setRequiresCharging(true)
+        .build()
+
+    /** Volitelné automatické odesílání: zhruba jednou za hodinu, když se telefon nabíjí na Wi-Fi. */
+    fun scheduleAuto(ctx: Context, on: Boolean) {
+        val wm = WorkManager.getInstance(ctx.applicationContext)
+        if (!on) { wm.cancelUniqueWork(WORK_AUTO); return }
+        val req = androidx.work.PeriodicWorkRequestBuilder<AutoUploadWorker>(1, TimeUnit.HOURS)
+            .setConstraints(autoConstraints())
+            .build()
+        wm.enqueueUniquePeriodicWork(WORK_AUTO, androidx.work.ExistingPeriodicWorkPolicy.KEEP, req)
+    }
+
+    /** Spustí odeslání všech neodeslaných z pozadí (běžící ruční odesílání se nepřeruší). */
+    fun startAuto(ctx: Context, profileId: String) {
+        val data = Data.Builder()
+            .putString("profile", profileId)
+            .putBoolean("all", true)
+            .putStringArray("uris", emptyArray())
+            .build()
+        val req = OneTimeWorkRequestBuilder<UploadWorker>().setInputData(data).setConstraints(autoConstraints()).build()
+        running.postValue(true)
+        WorkManager.getInstance(ctx.applicationContext).enqueueUniqueWork(WORK, ExistingWorkPolicy.KEEP, req)
+    }
+}
+
+/** Automatické odesílání (zapíná se v Nastavení): odešle neodeslané, když se telefon nabíjí na Wi-Fi. */
+class AutoUploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
+    override fun doWork(): Result {
+        val ctx = applicationContext
+        if (!ctx.getSharedPreferences("nastaveni", Context.MODE_PRIVATE).getBoolean("autoUpload", false)) return Result.success()
+        val cfg = ServerSettings.active(ctx)?.takeIf { it.isValid } ?: return Result.success()
+        if (SyncStore.running.value == true) return Result.success()
+        if (SyncStore.scan(ctx, cfg.id).none { !it.skipped }) return Result.success()
+        SyncStore.startAuto(ctx, cfg.id)
+        return Result.success()
+    }
 }
 
 class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
@@ -1183,11 +1226,13 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
                         (if (already > 0) " (už na serveru: $already)" else "")
                 }
             )
+            if (done > 0) notifyDone("Odesláno na ${cfg.title}: $done " + when (done) { 1 -> "soubor"; in 2..4 -> "soubory"; else -> "souborů" })
             return Result.success()
         } catch (e: Exception) {
             SyncStore.status.postValue(
                 if (isStopped) "Odesílání zastaveno – soubory zůstávají v seznamu." else errorText(e)
             )
+            if (!isStopped) notifyDone("Odeslání selhalo: " + errorText(e).removePrefix("✘ "))
             return Result.failure()
         } finally {
             SyncStore.progress.postValue(null)
@@ -1198,6 +1243,36 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
 
     override fun onStopped() {
         Transfer.abort()
+    }
+
+    /** Oznámení s výsledkem (zůstane i po zavření aplikace); bez povolení oznámení se nic nestane. */
+    private fun notifyDone(text: String) {
+        try {
+            val ctx = applicationContext
+            if (!androidx.core.app.NotificationManagerCompat.from(ctx).areNotificationsEnabled()) return
+            val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+            if (android.os.Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL_DONE) == null) {
+                nm.createNotificationChannel(
+                    android.app.NotificationChannel(CHANNEL_DONE, "Výsledek odesílání", android.app.NotificationManager.IMPORTANCE_LOW)
+                )
+            }
+            val open = android.app.PendingIntent.getActivity(
+                ctx, 1,
+                android.content.Intent(ctx, MainActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                android.app.PendingIntent.FLAG_IMMUTABLE
+            )
+            val n = androidx.core.app.NotificationCompat.Builder(ctx, CHANNEL_DONE)
+                .setSmallIcon(android.R.drawable.stat_sys_upload_done)
+                .setContentTitle("Foto do složky")
+                .setContentText(text)
+                .setStyle(androidx.core.app.NotificationCompat.BigTextStyle().bigText(text))
+                .setAutoCancel(true)
+                .setContentIntent(open)
+                .build()
+            nm.notify(NOTIF_ID + 1, n)
+        } catch (e: Exception) {
+            // bez oznámení – výsledek je vidět v aplikaci
+        }
     }
 
     /** Oznámení s průběhem; zároveň drží přenos jako službu v popředí. pct < 0 = neurčitý průběh. */
@@ -1237,6 +1312,7 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
 
     companion object {
         const val CHANNEL = "upload"
+        const val CHANNEL_DONE = "upload_done"
         const val NOTIF_ID = 4711
 
         /** Srozumitelná hláška; u chyb přihlášení výslovně varovat před dalšími pokusy. */
