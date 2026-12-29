@@ -1749,6 +1749,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Systémová nabídka Sdílet (fotky a videa); příjemce dostane přístup jen k těmto souborům. */
+    private fun shareMedia(list: List<Pair<Uri, Boolean>>) {
+        if (list.isEmpty()) return
+        val uris = ArrayList(list.map { it.first })
+        val mime = when {
+            list.all { !it.second } -> "image/*"
+            list.all { it.second } -> "video/*"
+            else -> "*/*"
+        }
+        val send = if (uris.size == 1)
+            Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uris[0])
+        else Intent(Intent.ACTION_SEND_MULTIPLE).setType(mime).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+        send.clipData = android.content.ClipData.newRawUri("", uris[0]).apply { uris.drop(1).forEach { addItem(android.content.ClipData.Item(it)) } }
+        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching { startActivity(Intent.createChooser(send, "Sdílet").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
+            .onFailure { Toast.makeText(this, "Sdílení nejde spustit: ${it.message}", Toast.LENGTH_SHORT).show() }
+    }
+
     // ---------- focení ----------
 
     /** Zastaví obraz (poslední snímek náhledu) a ukáže text; náhled se rozběhne v [hideBusy]. */
@@ -2388,7 +2406,14 @@ class MainActivity : ComponentActivity() {
             val close = TextView(this).apply { Ui.barButton(this, R.drawable.ic_close, "Zavřít") ; setPadding(0, dp(24), 0, dp(56)) }
             root.addView(img, android.widget.FrameLayout.LayoutParams(-1, -1))
             root.addView(title, android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
-            root.addView(close, android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+            // dole: Sdílet (otevřená fotka je už stažená v telefonu) + Zavřít
+            val share = TextView(this).apply { Ui.barButton(this, R.drawable.ic_share, "Sdílet"); setPadding(0, dp(24), 0, dp(56)) }
+            close.layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            share.layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            root.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                addView(share); addView(close)
+            }, android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
             val maxDim = maxOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
 
             var onProgress: ((String, Int) -> Unit)? = null
@@ -2474,6 +2499,16 @@ class MainActivity : ComponentActivity() {
             img.canSwipe = { d -> (idx + d) in list.indices }
             img.onTap = { list.getOrNull(idx)?.takeIf { isVideo(it.name) }?.let { openVideo(it) } }
             close.setOnClickListener { dlg.dismiss() }
+            share.setOnClickListener {
+                val e = list.getOrNull(idx) ?: return@setOnClickListener
+                val f = RemoteCache.cachedFile(this, cfg, dir, e)
+                if (f == null) {
+                    Toast.makeText(this, "Fotka se ještě načítá – zkus to za chvíli.", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.files", f)
+                shareMedia(listOf(uri to isVideo(e.name)))
+            }
             dlg.setContentView(root)
             viewerOpen = true
             dlg.setOnDismissListener {
@@ -2992,6 +3027,7 @@ class MainActivity : ComponentActivity() {
         val btnMove = wide(barBtn("")).apply { Ui.barButton(this, R.drawable.ic_move, "Přesun") }
         val btnDel = wide(barBtn("")).apply { Ui.barButton(this, R.drawable.ic_trash, "Smazat") }
         val btnSkip = wide(barBtn("")).apply { Ui.barButton(this, R.drawable.ic_cloud_off, "Neodesílat") }
+        val btnShare = wide(barBtn("")).apply { Ui.barButton(this, R.drawable.ic_share, "Sdílet") }
         val btnSendSel = wide(barBtn("")).apply { Ui.barButton(this, R.drawable.ic_cloud, "Odeslat", ACCENT) }
         // stejně jako v prohlížení: bílé „Odeslat“ = půjde na server, žluté „Neodesílat“ = zůstane v telefonu
         val selBar = LinearLayout(this).apply {
@@ -3009,7 +3045,7 @@ class MainActivity : ComponentActivity() {
                 background = Ui.round(this@MainActivity, Ui.SURFACE2, 20)
                 setPadding(dp(4), dp(2), dp(4), dp(2))
                 // odeslání vybraných dělá hlavní tlačítko dole
-                addView(btnMove); addView(btnDel); addView(btnSkip)
+                addView(btnShare); addView(btnMove); addView(btnDel); addView(btnSkip)
             })
         }
 
@@ -3363,11 +3399,17 @@ class MainActivity : ComponentActivity() {
             val vSkip = vBtn("").apply { Ui.barButton(this, R.drawable.ic_cloud_off, "Neodesílat") }
             val vSend = vBtn("").apply { Ui.barButton(this, R.drawable.ic_cloud, if (showSent) "Odeslat znovu" else "Odeslat hned", ACCENT) }
             val vClose = vBtn("").apply { Ui.barButton(this, R.drawable.ic_close, "Zavřít") }
+            val vShare = vBtn("").apply { Ui.barButton(this, R.drawable.ic_share, "Sdílet") }
+            vShare.setOnClickListener {
+                val it = items.getOrNull(idx) ?: return@setOnClickListener
+                shareMedia(listOf(it.uri to it.isVideo))
+            }
             val bottom = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 setBackgroundResource(R.drawable.bottom_shade)
                 // rezerva dole, kdyby se systémová lišta na chvíli ukázala
                 setPadding(dp(8), dp(24), dp(8), dp(56))
+                addView(vShare)
                 addView(vDel)
                 addView(vMove)
                 if (target != null) {
@@ -3654,6 +3696,7 @@ class MainActivity : ComponentActivity() {
             adapter.notifyDataSetChanged()
         }
         btnDel.setOnClickListener { deleteItems(items.filter { it.uri.toString() in selected }) }
+        btnShare.setOnClickListener { shareMedia(items.filter { it.uri.toString() in selected }.map { it.uri to it.isVideo }) }
         btnMove.setOnClickListener { moveItems(items.filter { it.uri.toString() in selected }) }
         btnSkip.setOnClickListener { toggleSkip(items.filter { it.uri.toString() in selected }) }
         btnSendSel.setOnClickListener {
