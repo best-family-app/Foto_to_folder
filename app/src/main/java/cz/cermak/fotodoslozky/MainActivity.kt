@@ -372,7 +372,8 @@ class MainActivity : ComponentActivity() {
         }
         flipBtn.setOnClickListener { flipCamera() }
         // počet k odeslání vpravo nahoře je jen informace (okno otevírá tlačítko Galerie a miniatura)
-        thumbBox.setOnClickListener { showSyncList() }
+        // miniatura vlevo dole: rovnou náhled neodeslaných fotek (jako fotoaparát Samsungu)
+        thumbBox.setOnClickListener { showSyncList(direct = true) }
         folderText.setOnClickListener { showSubfolderPicker() }
         SyncStore.pending.observe(this) { updateUploadBtn() }
         SyncStore.running.observe(this) { updateUploadBtn() }
@@ -2669,7 +2670,8 @@ class MainActivity : ComponentActivity() {
      * mřížka náhledů, prohlížení přes celou obrazovku, mazání, hromadný výběr, odeslání.
      */
     @SuppressLint("NewApi")
-    private fun showSyncList() {
+    /** Galerie; [direct] = jen náhled neodeslaných fotek přes celou obrazovku, po zavření zpět ke kameře. */
+    private fun showSyncList(direct: Boolean = false) {
         val profiles = ServerSettings.all(this).filter { it.isValid }
         var target: ServerCfg? = ServerSettings.active(this)?.takeIf { it.isValid } ?: profiles.firstOrNull()
         fun listId() = target?.id ?: SyncStore.LOCAL
@@ -3078,7 +3080,7 @@ class MainActivity : ComponentActivity() {
         }
 
         /** Prohlížení přes celou obrazovku, švihnutím další / předchozí. */
-        fun openViewer(start: Int) {
+        fun openViewer(start: Int, onClose: (() -> Unit)? = null) {
             var idx = start
             // zobrazená fotka podle klíče – po odeslání / obnovení seznamu se pozice neztratí
             var curKey: String? = items.getOrNull(start)?.uri?.toString()
@@ -3243,7 +3245,7 @@ class MainActivity : ComponentActivity() {
 
             dlg.setContentView(root)
             viewerRefresh = { if (dlg.isShowing) show() }
-            dlg.setOnDismissListener { viewerRefresh = null }
+            dlg.setOnDismissListener { viewerRefresh = null; onClose?.invoke() }
             dlg.show()
             // jako hlavní obrazovka: navigační lišta vidět, stavový řádek skrytý
             dlg.window?.let { w -> keepNavBar(w, root) }
@@ -3586,7 +3588,18 @@ class MainActivity : ComponentActivity() {
         SyncStore.running.observe(this, obsRunning)
         SyncStore.status.observe(this, obsStatus)
         SyncStore.progress.observe(this, obsProgress)
-        reload()
+        if (direct) {
+            // okno Galerie zůstane skryté pod náhledem; zavření náhledu = zpět ke kameře
+            dlg.window?.decorView?.alpha = 0f
+            dlg.window?.setDimAmount(0f)
+            reload {
+                if (items.isEmpty()) {
+                    // nic neodeslaného → běžná Galerie
+                    dlg.window?.decorView?.alpha = 1f
+                    dlg.window?.setDimAmount(0.6f)
+                } else openViewer(0) { if (dlg.isShowing) dlg.dismiss() }
+            }
+        } else reload()
     }
 
     private fun updateCount() {
