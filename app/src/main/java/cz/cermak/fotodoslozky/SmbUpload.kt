@@ -880,6 +880,23 @@ object SyncStore {
     fun isSentAnywhere(ctx: Context, uri: Uri): Boolean = ensure(ctx).values.any { uri.toString() in it.sent }
 
     /** Soubor přesunutý v aplikaci: stav (odesláno / neodesílat) přejde na nové umístění. */
+    /** Převod stavu pro víc přesunutých souborů najednou (jedno uložení). */
+    @Synchronized
+    fun moveStates(ctx: Context, pairs: List<Pair<Uri, Uri>>) {
+        if (pairs.isEmpty()) return
+        var changed = false
+        val states = ensure(ctx).values
+        for ((from, to) in pairs) {
+            val a = from.toString(); val b = to.toString()
+            for (s in states) {
+                if (s.sent.remove(a)) { s.sent.add(b); changed = true }
+                if (s.skip.remove(a)) { s.skip.add(b); changed = true }
+                s.fp.remove(a)?.let { s.fp[b] = it; changed = true }
+            }
+        }
+        if (changed) save(ctx)
+    }
+
     @Synchronized
     fun moveState(ctx: Context, from: Uri, to: Uri) {
         val a = from.toString(); val b = to.toString()
@@ -1152,6 +1169,12 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
             var done = 0
             var already = 0
             var lastPath = ""
+            // obnova seznamů nejvýš jednou za 3 s (ne po každém souboru – u stovek souborů zbytečná zátěž)
+            var lastRefresh = 0L
+            fun maybeRefresh() {
+                val now = System.currentTimeMillis()
+                if (now - lastRefresh > 3000) { lastRefresh = now; SyncStore.refresh(ctx) }
+            }
             val totalBytes = items.sumOf { it.size }.coerceAtLeast(1L)
             var bytesBefore = 0L
             // služba v popředí: přenos běží dál i po přepnutí do jiné aplikace
@@ -1206,7 +1229,7 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
                         SyncStore.markSent(ctx, cfg.id, item.uri)
                         already++
                         done++
-                        SyncStore.refresh(ctx)
+                        maybeRefresh()
                         continue
                     }
                     lastPath = input.use { up.upload(remoteDir, item.name, it, item.modified) }
@@ -1214,7 +1237,7 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
                     SyncStore.markSent(ctx, cfg.id, item.uri)
                     if (cfg.deleteAfter) runCatching { DocumentFile.fromSingleUri(ctx, item.uri)?.delete() }
                     done++
-                    SyncStore.refresh(ctx)
+                    maybeRefresh()
                 }
             }
             SyncStore.status.postValue(

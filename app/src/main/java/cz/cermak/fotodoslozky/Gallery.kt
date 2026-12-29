@@ -239,11 +239,14 @@ object MediaLoader {
         val mmr = MediaMetadataRetriever()
         return try {
             mmr.setDataSource(ctx, uri)
-            val f = mmr.frameAtTime ?: return null
+            // snímek rovnou zmenšený (ne celý 4K snímek v paměti)
+            val f = (if (Build.VERSION.SDK_INT >= 27) runCatching {
+                mmr.getScaledFrameAtTime(-1, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, maxDim, maxDim)
+            }.getOrNull() else null) ?: mmr.frameAtTime ?: return null
             val s = min(1f, maxDim.toFloat() / max(f.width, f.height))
             if (s >= 1f) f else Bitmap.createScaledBitmap(f, (f.width * s).toInt(), (f.height * s).toInt(), true).also { f.recycle() }
-        } catch (e: Exception) {
-            null
+        } catch (e: Throwable) {
+            null   // i nedostatek paměti – raději bez náhledu než pád aplikace
         } finally {
             runCatching { mmr.release() }
         }
@@ -263,10 +266,11 @@ object MediaLoader {
     }
 
     /** Malý náhled do mřížky. */
-    fun loadThumb(ctx: Context, uri: Uri, isVideo: Boolean, px: Int): Bitmap? {
-        if (Build.VERSION.SDK_INT >= 29) {
-            runCatching { ctx.contentResolver.loadThumbnail(uri, Size(px, px), null) }.getOrNull()?.let { return it }
-        }
-        return if (isVideo) loadVideoFrame(ctx, uri, px) else loadImage(ctx, uri, px)
+    fun loadThumb(ctx: Context, uri: Uri, isVideo: Boolean, px: Int): Bitmap? = try {
+        (if (Build.VERSION.SDK_INT >= 29)
+            runCatching { ctx.contentResolver.loadThumbnail(uri, Size(px, px), null) }.getOrNull() else null)
+            ?: if (isVideo) loadVideoFrame(ctx, uri, px) else loadImage(ctx, uri, px)
+    } catch (e: Throwable) {
+        null   // nedostatek paměti apod. – bez náhledu, aplikace nespadne
     }
 }

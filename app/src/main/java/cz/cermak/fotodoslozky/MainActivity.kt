@@ -1767,6 +1767,32 @@ class MainActivity : ComponentActivity() {
             .onFailure { Toast.makeText(this, "Sdílení nejde spustit: ${it.message}", Toast.LENGTH_SHORT).show() }
     }
 
+    private var moveDlg: AlertDialog? = null
+    private var moveText: TextView? = null
+
+    /** Okno s průběhem při přesunu většího počtu souborů. */
+    private fun showMoveProgress(done: Int, total: Int) {
+        if (moveDlg == null) {
+            val t = TextView(this).apply { textSize = 16f; setPadding(dp(24), dp(16), dp(24), dp(8)) }
+            moveText = t
+            moveDlg = AlertDialog.Builder(this).setTitle("Přesouvám").setView(t).setCancelable(false).show()
+        }
+        moveText?.text = "Přesouvám ${done.coerceAtMost(total)} / $total…"
+    }
+
+    private fun hideMoveProgress() {
+        runCatching { moveDlg?.dismiss() }
+        moveDlg = null; moveText = null
+    }
+
+    /** Mezipaměť miniatur omezená velikostí (1/8 paměti aplikace), ne počtem – při stovkách fotek nedojde paměť. */
+    private fun bitmapCache(): android.util.LruCache<String, Bitmap> {
+        val maxKb = (Runtime.getRuntime().maxMemory() / 1024 / 8).toInt().coerceAtLeast(16 * 1024)
+        return object : android.util.LruCache<String, Bitmap>(maxKb) {
+            override fun sizeOf(key: String, value: Bitmap) = (value.byteCount / 1024).coerceAtLeast(1)
+        }
+    }
+
     // ---------- focení ----------
 
     /** Zastaví obraz (poslední snímek náhledu) a ukáže text; náhled se rozběhne v [hideBusy]. */
@@ -2211,7 +2237,7 @@ class MainActivity : ComponentActivity() {
         var highlight: String? = prefs.getString(kPhoto, null)   // naposledy otevřená fotka (zvýraznit)
         var restoring = savedBase != null
         val entries = mutableListOf<RemoteEntry>()
-        val thumbs = android.util.LruCache<String, Bitmap>(120)
+        val thumbs = bitmapCache()
         val wanted = HashSet<String>()                    // miniatury, které jsou právě vidět
         val requested = HashSet<String>()
         val noThumb = HashSet<String>()                   // fotky bez vloženého náhledu (už nezkoušet)
@@ -2823,27 +2849,38 @@ class MainActivity : ComponentActivity() {
      * Přesune soubory do podsložky [sub] (složka podle data se zachová). Stejný název v cíli → _1, _2…
      * Vrací (přesunuto, nepodařilo se). Volat mimo hlavní vlákno.
      */
-    private fun moveFiles(list: List<SyncStore.Item>, sub: String): Pair<Int, Int> {
+    private fun moveFiles(list: List<SyncStore.Item>, sub: String, progress: (Int, Int) -> Unit = { _, _ -> }): Pair<Int, Int> {
         val tree = treeDir() ?: return 0 to list.size
         var ok = 0
         var fail = 0
         subDirCache.clear()
-        for (item in list) {
+        // obsah složek načíst jednou (ne pro každý soubor znovu) – rychlé i pro stovky souborů
+        val dirs = HashMap<String, DocumentFile?>()
+        val names = HashMap<String, MutableSet<String>>()
+        fun dir(rel: String, create: Boolean): DocumentFile? =
+            dirs[rel] ?: dirFor(tree, rel, create)?.also { dirs[rel] = it }
+        fun namesIn(rel: String, d: DocumentFile): MutableSet<String> =
+            names.getOrPut(rel) { d.listFiles().mapNotNull { it.name }.toHashSet() }
+        val movedPairs = mutableListOf<Pair<Uri, Uri>>()
+        for ((i, item) in list.withIndex()) {
+            progress(i, list.size)
             try {
                 val date = item.dir.substringAfterLast('/').takeIf { DATE_DIR.matches(it) } ?: ""
                 val destRel = listOf(sub, date).filter { it.isNotEmpty() }.joinToString("/")
                 if (destRel == item.dir) { ok++; continue }
-                val src = dirFor(tree, item.dir, false) ?: throw IllegalStateException("původní složka nenalezena")
-                val dest = dirFor(tree, destRel, true) ?: throw IllegalStateException("cílovou složku nelze vytvořit")
+                val src = dir(item.dir, false) ?: throw IllegalStateException("původní složka nenalezena")
+                val dest = dir(destRel, true) ?: throw IllegalStateException("cílovou složku nelze vytvořit")
+                val destNames = namesIn(destRel, dest)
+                val srcNames = namesIn(item.dir, src)
                 // volný název v cíli
                 var name = item.name
-                if (dest.findFile(name) != null) {
+                if (name in destNames) {
                     val base = name.substringBeforeLast('.'); val ext = name.substringAfterLast('.', "")
                     var n = 1
                     do {
                         name = if (ext.isEmpty()) "${base}_$n" else "${base}_$n.$ext"
                         n++
-                    } while (dest.findFile(name) != null || (name != item.name && src.findFile(name) != null))
+                    } while (name in destNames || (name != item.name && name in srcNames))
                 }
                 var cur = item.uri
                 if (name != item.name) {
@@ -2854,18 +2891,23 @@ class MainActivity : ComponentActivity() {
                         // úložiště přesun neumí → zkopírovat a původní smazat
                         val mime = contentResolver.getType(cur) ?: if (item.isVideo) "video/mp4" else "image/jpeg"
                         val nf = dest.createFile(mime, name) ?: throw IllegalStateException("kopie selhala")
-                        contentResolver.openInputStream(cur)!!.use { i ->
-                            contentResolver.openOutputStream(nf.uri)!!.use { o -> i.copyTo(o, 256 * 1024) }
+                        contentResolver.openInputStream(cur)!!.use { inp ->
+                            contentResolver.openOutputStream(nf.uri)!!.use { o -> inp.copyTo(o, 256 * 1024) }
                         }
                         DocumentsContract.deleteDocument(contentResolver, cur)
                         nf.uri
                     }
-                SyncStore.moveState(this, item.uri, moved)
+                destNames += name
+                srcNames -= item.name
+                movedPairs += item.uri to moved
                 ok++
             } catch (_: Exception) {
                 fail++
             }
         }
+        // stav odeslání převést najednou (jedno uložení místo stovek)
+        SyncStore.moveStates(this, movedPairs)
+        progress(list.size, list.size)
         return ok to fail
     }
 
@@ -2978,7 +3020,7 @@ class MainActivity : ComponentActivity() {
         val selected = linkedSetOf<String>()
         var selecting = false
         val sending = mutableSetOf<String>()
-        val thumbs = android.util.LruCache<String, Bitmap>(150)
+        val thumbs = bitmapCache()
         val durations = HashMap<String, Long>()
         val thumbPx = dp(140)
 
@@ -3262,7 +3304,10 @@ class MainActivity : ComponentActivity() {
             }
             pickMoveTarget(list.size) { sub ->
                 ioExecutor.execute {
-                    val r = moveFiles(list, sub)
+                    val r = moveFiles(list, sub) { d, n ->
+                        if (n >= 20) runOnUiThread { showMoveProgress(d, n) }
+                    }
+                    runOnUiThread { hideMoveProgress() }
                     val sentSomewhere = list.any { SyncStore.isSentAnywhere(this, it.uri) }
                     runOnUiThread {
                         selected.clear()
