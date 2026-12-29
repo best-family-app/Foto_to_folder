@@ -1,1 +1,1 @@
-Oprava pádů při práci se stovkami fotek: náhledy videí se načítají rovnou zmenšené, mezipaměť miniatur je omezená velikostí, při odesílání se seznamy obnovují nejvýš jednou za 3 s, přesun mnoha fotek je rychlejší a ukazuje průběh.
+Oprava pádu při „Odeslat vše“ u velkého počtu fotek (seznam souborů se už nepředává přes omezenou paměť úlohy). Počítadlo nahoře počítá fotky ve zvolené složce včetně složek podle data.
