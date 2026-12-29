@@ -1,1 +1,1 @@
-Sdílet: v náhledu fotky, ve výběru více fotek v Galerii a u otevřené fotky Na serveru – systémová nabídka sdílení (WhatsApp, e-mail, Quick Share…).
+Oprava pádů při práci se stovkami fotek: náhledy videí se načítají rovnou zmenšené, mezipaměť miniatur je omezená velikostí, při odesílání se seznamy obnovují nejvýš jednou za 3 s, přesun mnoha fotek je rychlejší a ukazuje průběh.
