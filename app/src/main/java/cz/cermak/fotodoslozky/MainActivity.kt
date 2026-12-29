@@ -410,6 +410,7 @@ class MainActivity : ComponentActivity() {
         SyncStore.status.observe(this) { msg -> if (msg != null) lastText.text = msg }
         SyncStore.cancelLegacy(this)
         cleanupAfterUpdate()
+        handleLastUploadIntent(intent)
 
         exposureBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar, progress: Int, fromUser: Boolean) {
@@ -492,6 +493,48 @@ class MainActivity : ComponentActivity() {
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) startCamera()
         else askCamera.launch(Manifest.permission.CAMERA)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleLastUploadIntent(intent)
+    }
+
+    /** Ťuknutí na oznámení po odeslání → okno „Poslední odeslání“. */
+    private fun handleLastUploadIntent(i: Intent?) {
+        if (i?.getBooleanExtra(UploadWorker.EXTRA_LAST_RESULT, false) != true) return
+        i.removeExtra(UploadWorker.EXTRA_LAST_RESULT)
+        ui.post { showLastUpload() }
+    }
+
+    /** Přehled posledního odeslání po složkách, u chyby důvod a možnost odeslat zbývající. */
+    private fun showLastUpload() {
+        val raw = prefs.getString(UploadWorker.LAST_RESULT, null)
+        if (raw == null) {
+            Toast.makeText(this, "Zatím nic neodesláno.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val o = runCatching { org.json.JSONObject(raw) }.getOrNull() ?: return
+        val time = SimpleDateFormat("d. M. HH:mm", Locale("cs", "CZ")).format(Date(o.optLong("time")))
+        val lines = o.optJSONArray("lines")?.let { a -> List(a.length()) { a.optString(it) } } ?: emptyList()
+        val err = o.optString("error")
+        val remaining = o.optInt("remaining")
+        val msg = buildString {
+            append("$time · ${o.optString("server")}\n\n")
+            append(lines.joinToString("\n").ifEmpty { "–" })
+            if (err.isNotEmpty()) append("\n\n⚠ $err")
+            if (remaining > 0) append("\n\nNeodesláno: $remaining – zůstalo v seznamu K odeslání.")
+        }
+        val b = AlertDialog.Builder(this)
+            .setCustomTitle(xTitle(if (err.isEmpty()) "Poslední odeslání" else "Odeslání nedokončeno"))
+            .setMessage(msg)
+            .setNegativeButton("Zavřít", null)
+        if (remaining > 0) b.setPositiveButton("Odeslat zbývající") { _, _ ->
+            val cfg = ServerSettings.active(this)?.takeIf { it.isValid }
+            if (cfg != null && canSend()) SyncStore.start(this, cfg.id)
+        }
+        b.show().pauseCamera()
     }
 
     override fun onResume() {
@@ -1675,7 +1718,7 @@ class MainActivity : ComponentActivity() {
 
     /** Klíče, které se nepřenáší (složka v telefonu, stav procházení a aktualizací…). */
     private fun transferable(key: String) = key != KEY_TREE && !key.startsWith("browse") &&
-        key !in setOf(KEY_UPD_DL, KEY_UPD_DL_NAME, KEY_HINT_COUNT, KEY_NOTIF_ASKED, KEY_LAST_PRUNE)
+        key !in setOf(KEY_UPD_DL, KEY_UPD_DL_NAME, KEY_HINT_COUNT, KEY_NOTIF_ASKED, KEY_LAST_PRUNE, UploadWorker.LAST_RESULT)
 
     private fun doExportSettings(uri: Uri) {
         runCatching {
@@ -3798,7 +3841,15 @@ class MainActivity : ComponentActivity() {
         box.addView(overallBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(10)).apply {
             marginStart = dp(24); marginEnd = dp(24); bottomMargin = dp(6)
         })
-        if (target != null) { box.addView(serverWrap); box.addView(tabWrap) }
+        if (target != null) {
+            box.addView(serverWrap)
+            if (prefs.contains(UploadWorker.LAST_RESULT)) box.addView(TextView(this).apply {
+                text = "Poslední odeslání ›"; textSize = 13f; setTextColor(ACCENT)
+                setPadding(dp(24), dp(2), dp(24), dp(4))
+                setOnClickListener { showLastUpload() }
+            })
+            box.addView(tabWrap)
+        }
         box.addView(chipScroll)
         box.addView(selBar)
         // mřížka využije většinu výšky okna

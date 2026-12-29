@@ -1158,6 +1158,11 @@ class AutoUploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, par
 }
 
 class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
+    // přehled po složkách pro oznámení a okno „Poslední odeslání“
+    private var totals: Map<String, Int> = emptyMap()
+    private val sentPer = HashMap<String, Int>()
+    private var serverTitle = ""
+
     override fun doWork(): Result {
         val ctx = applicationContext
         try {
@@ -1171,6 +1176,8 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
             val wanted = (inputData.getStringArray("uris")?.toSet() ?: emptySet()) +
                 (if (listFile.isNotEmpty()) runCatching { java.io.File(listFile).readLines().filter { it.isNotBlank() } }.getOrDefault(emptyList()) else emptyList())
             val items = SyncStore.scan(ctx, cfg.id).filter { if (all) !it.skipped else it.uri.toString() in wanted }
+            serverTitle = cfg.title
+            totals = items.groupingBy { it.dir }.eachCount()
             if (items.isEmpty()) {
                 SyncStore.status.postValue("Nic k odeslání.")
                 return Result.success()
@@ -1236,6 +1243,7 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
                         input.close()
                         bytesBefore += item.size
                         SyncStore.markSent(ctx, cfg.id, item.uri)
+                        sentPer[item.dir] = (sentPer[item.dir] ?: 0) + 1
                         already++
                         done++
                         maybeRefresh()
@@ -1244,6 +1252,7 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
                     lastPath = input.use { up.upload(remoteDir, item.name, it, item.modified) }
                     bytesBefore += item.size
                     SyncStore.markSent(ctx, cfg.id, item.uri)
+                    sentPer[item.dir] = (sentPer[item.dir] ?: 0) + 1
                     if (cfg.deleteAfter) runCatching { DocumentFile.fromSingleUri(ctx, item.uri)?.delete() }
                     done++
                     maybeRefresh()
@@ -1258,13 +1267,16 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
                         (if (already > 0) " (už na serveru: $already)" else "")
                 }
             )
-            if (done > 0) notifyDone("Odesláno na ${cfg.title}: $done " + when (done) { 1 -> "soubor"; in 2..4 -> "soubory"; else -> "souborů" })
+            saveResult(null)
+            if (done > 0) notifyDone("Odesláno na ${cfg.title}", null)
             return Result.success()
         } catch (e: Exception) {
             SyncStore.status.postValue(
                 if (isStopped) "Odesílání zastaveno – soubory zůstávají v seznamu." else errorText(e)
             )
-            if (!isStopped) notifyDone("Odeslání selhalo: " + errorText(e).removePrefix("✘ "))
+            val why = if (isStopped) "Odesílání bylo zastaveno." else errorText(e).removePrefix("✘ ")
+            saveResult(why)
+            if (!isStopped) notifyDone("Odeslání nedokončeno", why)
             return Result.failure()
         } finally {
             inputData.getString("urisFile")?.takeIf { it.isNotEmpty() }?.let { runCatching { java.io.File(it).delete() } }
@@ -1278,8 +1290,29 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
         Transfer.abort()
     }
 
-    /** Oznámení s výsledkem (zůstane i po zavření aplikace); bez povolení oznámení se nic nestane. */
-    private fun notifyDone(text: String) {
+    /** Řádky „složka – odesláno z celkem“. */
+    private fun lines(): List<String> = totals.entries.sortedBy { it.key.lowercase() }.map { (dir, total) ->
+        "${dir.ifEmpty { "hlavní složka" }} – ${sentPer[dir] ?: 0} z $total"
+    }
+
+    /** Výsledek pro okno „Poslední odeslání“ v aplikaci. */
+    private fun saveResult(error: String?) {
+        runCatching {
+            val total = totals.values.sum()
+            val sent = sentPer.values.sum()
+            val o = org.json.JSONObject()
+                .put("time", System.currentTimeMillis())
+                .put("server", serverTitle)
+                .put("error", error ?: "")
+                .put("remaining", (total - sent).coerceAtLeast(0))
+                .put("lines", org.json.JSONArray(lines()))
+            applicationContext.getSharedPreferences("nastaveni", Context.MODE_PRIVATE)
+                .edit().putString(LAST_RESULT, o.toString()).apply()
+        }
+    }
+
+    /** Oznámení s výsledkem po složkách (zůstane i po zavření aplikace); ťuknutí otevře „Poslední odeslání“. */
+    private fun notifyDone(title: String, error: String?) {
         try {
             val ctx = applicationContext
             if (!androidx.core.app.NotificationManagerCompat.from(ctx).areNotificationsEnabled()) return
@@ -1291,20 +1324,27 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
             }
             val open = android.app.PendingIntent.getActivity(
                 ctx, 1,
-                android.content.Intent(ctx, MainActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP),
-                android.app.PendingIntent.FLAG_IMMUTABLE
+                android.content.Intent(ctx, MainActivity::class.java)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    .putExtra(EXTRA_LAST_RESULT, true),
+                android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT
             )
+            val rows = lines()
+            val style = androidx.core.app.NotificationCompat.InboxStyle().setBigContentTitle(title)
+            rows.take(6).forEach { style.addLine(it) }
+            if (rows.size > 6) style.addLine("… a další ${rows.size - 6}")
+            if (error != null) style.addLine("⚠ $error")
             val n = androidx.core.app.NotificationCompat.Builder(ctx, CHANNEL_DONE)
-                .setSmallIcon(android.R.drawable.stat_sys_upload_done)
-                .setContentTitle("Foto do složky")
-                .setContentText(text)
-                .setStyle(androidx.core.app.NotificationCompat.BigTextStyle().bigText(text))
+                .setSmallIcon(if (error == null) android.R.drawable.stat_sys_upload_done else android.R.drawable.stat_notify_error)
+                .setContentTitle(title)
+                .setContentText(if (error != null) "⚠ $error" else rows.joinToString(" · "))
+                .setStyle(style)
                 .setAutoCancel(true)
                 .setContentIntent(open)
                 .build()
             nm.notify(NOTIF_ID + 1, n)
         } catch (e: Exception) {
-            // bez oznámení – výsledek je vidět v aplikaci
+            // bez oznámení – výsledek je vidět v aplikaci (Galerie → Poslední odeslání)
         }
     }
 
@@ -1346,6 +1386,8 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
     companion object {
         const val CHANNEL = "upload"
         const val CHANNEL_DONE = "upload_done"
+        const val LAST_RESULT = "lastUploadResult"
+        const val EXTRA_LAST_RESULT = "showLastUpload"
         const val NOTIF_ID = 4711
 
         /** Srozumitelná hláška; u chyb přihlášení výslovně varovat před dalšími pokusy. */
