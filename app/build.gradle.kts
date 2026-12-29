@@ -11,8 +11,8 @@ android {
         applicationId = "cz.cermak.fotodoslozky"
         minSdk = 26
         targetSdk = 35
-        versionCode = 59
-        versionName = "1.24"
+        versionCode = 60
+        versionName = "1.25"
         // jen 64bitové ARM procesory (všechny současné Samsungy) – APK výrazně menší
         ndk {
             abiFilters.add("arm64-v8a")

@@ -1,1 +1,1 @@
-Dolní navigační lišta (Zpět / Přehled aplikací / Domů) je stále vidět – na hlavní obrazovce i v prohlížení fotek. Horní stavový řádek zůstává skrytý.
+Miniatura vlevo dole otevře rovnou náhled neodeslaných fotek přes celou obrazovku (od nejnovější, švihnutím dál); zpět vrací ke kameře. Přehled je dál pod tlačítkem Galerie.
