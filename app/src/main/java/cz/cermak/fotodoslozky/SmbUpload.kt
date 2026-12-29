@@ -1096,10 +1096,17 @@ object SyncStore {
     /** Odeslání jen na pokyn uživatele: všechny neodeslané, nebo vybrané položky. Bez automatického opakování. */
     fun start(ctx: Context, profileId: String, uris: List<Uri>? = null) {
         running.value = true
+        // seznam souborů do souboru v aplikaci – WorkManager unese jen ~10 kB dat
+        // (stovky adres se tam nevejdou a aplikace by spadla)
+        val listFile = if (uris.isNullOrEmpty()) null else runCatching {
+            val f = java.io.File(ctx.filesDir, "odeslat_${System.currentTimeMillis()}.txt")
+            f.writeText(uris.joinToString("\n") { it.toString() })
+            f.path
+        }.getOrNull()
         val data = Data.Builder()
             .putString("profile", profileId)
             .putBoolean("all", uris == null)
-            .putStringArray("uris", (uris ?: emptyList()).map { it.toString() }.toTypedArray())
+            .putString("urisFile", listFile ?: "")
             .build()
         val req = OneTimeWorkRequestBuilder<UploadWorker>().setInputData(data).build()
         WorkManager.getInstance(ctx.applicationContext)
@@ -1160,7 +1167,9 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
                 return Result.success()
             }
             val all = inputData.getBoolean("all", false)
-            val wanted = inputData.getStringArray("uris")?.toSet() ?: emptySet()
+            val listFile = inputData.getString("urisFile").orEmpty()
+            val wanted = (inputData.getStringArray("uris")?.toSet() ?: emptySet()) +
+                (if (listFile.isNotEmpty()) runCatching { java.io.File(listFile).readLines().filter { it.isNotBlank() } }.getOrDefault(emptyList()) else emptyList())
             val items = SyncStore.scan(ctx, cfg.id).filter { if (all) !it.skipped else it.uri.toString() in wanted }
             if (items.isEmpty()) {
                 SyncStore.status.postValue("Nic k odeslání.")
@@ -1258,6 +1267,7 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
             if (!isStopped) notifyDone("Odeslání selhalo: " + errorText(e).removePrefix("✘ "))
             return Result.failure()
         } finally {
+            inputData.getString("urisFile")?.takeIf { it.isNotEmpty() }?.let { runCatching { java.io.File(it).delete() } }
             SyncStore.progress.postValue(null)
             SyncStore.refresh(ctx)
             SyncStore.running.postValue(false)

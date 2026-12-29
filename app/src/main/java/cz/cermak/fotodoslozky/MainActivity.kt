@@ -1615,21 +1615,33 @@ class MainActivity : ComponentActivity() {
             runCatching {
                 val treeUri = treeUri() ?: return@runCatching
                 var dir: DocumentFile? = DocumentFile.fromTreeUri(this, treeUri)
-                val sub = subName()
-                if (sub.isNotEmpty()) for (part in sub.split('/')) dir = dir?.findFile(part)?.takeIf { it.isDirectory }
+                // podsložka z nastavení (bez složky podle data) – počítají se i její složky podle data
+                val custom = prefs.getString(KEY_SUB, "")!!.split('/').map { it.trim().safe() }.filter { it.isNotEmpty() }
+                for (part in custom) dir = dir?.findFile(part)?.takeIf { it.isDirectory }
                 val d = dir ?: return@runCatching
-                val children = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(
-                    treeUri, android.provider.DocumentsContract.getDocumentId(d.uri)
-                )
-                contentResolver.query(children, arrayOf(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c ->
-                    while (c.moveToNext()) {
-                        val n = (c.getString(0) ?: "").lowercase()
-                        when {
-                            n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".heic") || n.endsWith(".png") -> ph++
-                            n.endsWith(".mp4") || n.endsWith(".mov") -> vi++
+                val DS = android.provider.DocumentsContract.Document.MIME_TYPE_DIR
+                fun count(docId: String, depth: Int) {
+                    val children = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+                    contentResolver.query(children, arrayOf(
+                        android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE
+                    ), null, null, null)?.use { c ->
+                        val dirs = mutableListOf<String>()
+                        while (c.moveToNext()) {
+                            val id = c.getString(0) ?: continue
+                            val raw = c.getString(1) ?: ""
+                            val n = raw.lowercase()
+                            if (c.getString(2) == DS) { if (depth == 0 && DATE_DIR.matches(raw)) dirs += id; continue }
+                            when {
+                                n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".heic") || n.endsWith(".png") -> ph++
+                                n.endsWith(".mp4") || n.endsWith(".mov") -> vi++
+                            }
                         }
+                        dirs.forEach { count(it, depth + 1) }
                     }
                 }
+                count(android.provider.DocumentsContract.getDocumentId(d.uri), 0)
             }
             val free = runCatching { android.os.StatFs(android.os.Environment.getDataDirectory().path).availableBytes }.getOrDefault(Long.MAX_VALUE)
             runOnUiThread {
