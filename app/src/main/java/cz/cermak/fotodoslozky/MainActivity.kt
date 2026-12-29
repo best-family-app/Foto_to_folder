@@ -376,6 +376,7 @@ class MainActivity : ComponentActivity() {
         thumbBox.setOnClickListener { showSyncList(direct = true) }
         folderText.setOnClickListener { showSubfolderPicker() }
         SyncStore.pending.observe(this) { updateUploadBtn() }
+        SyncStore.newest.observe(this) { onNewestChanged(it) }
         SyncStore.running.observe(this) { updateUploadBtn() }
         SyncStore.progress.observe(this) { updateUploadBtn() }
         SyncStore.status.observe(this) { msg -> if (msg != null) lastText.text = msg }
@@ -2650,13 +2651,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Při startu: miniatura nejnovějšího souboru ve složce. */
+    /** Při startu: miniatura nejnovějšího neodeslaného souboru (přepočet přes [SyncStore.refresh]). */
     private fun loadNewestThumb() {
-        if (lastThumbKey != null) return
-        ioExecutor.execute {
-            val newest = runCatching { SyncStore.scan(this, SyncStore.LOCAL).firstOrNull() }.getOrNull() ?: return@execute
-            runOnUiThread { if (lastThumbKey == null) showLastThumb(newest.uri, newest.isVideo) }
+        refreshPending()
+    }
+
+    /** Miniatura = nejnovější neodeslaná fotka; po smazání / odeslání se aktualizuje, bez neodeslaných je prázdná. */
+    private fun onNewestChanged(item: SyncStore.Item?) {
+        if (item == null) {
+            lastThumbKey = null
+            lastThumb.setImageDrawable(null)
+            return
         }
+        if (lastThumbKey == item.uri.toString()) return
+        showLastThumb(item.uri, item.isVideo)
     }
 
     private fun fmtSize(b: Long): String = when {

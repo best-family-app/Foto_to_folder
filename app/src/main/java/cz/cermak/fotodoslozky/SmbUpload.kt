@@ -757,6 +757,8 @@ object SyncStore {
     val status = MutableLiveData<String?>(null)
     /** Zvýší se po každé změně – seznam se podle toho obnoví. */
     val changed = MutableLiveData(0)
+    /** Nejnovější neodeslaný soubor (miniatura vlevo od spouště); null = nic neodeslaného. */
+    val newest = MutableLiveData<Item?>(null)
 
     /** fp = „název|velikost“ souboru – podle něj se stav najde i po ručním přesunu do jiné složky. */
     private class State(
@@ -1051,7 +1053,9 @@ object SyncStore {
     fun refresh(ctx: Context) {
         val active = ServerSettings.active(ctx)?.takeIf { it.isValid }
         // bez serveru se počítají všechny fotky a videa ve složce (prohlížení a mazání)
-        pending.postValue(scan(ctx, active?.id ?: LOCAL).count { !it.skipped })
+        val list = scan(ctx, active?.id ?: LOCAL)
+        pending.postValue(list.count { !it.skipped })
+        newest.postValue(list.firstOrNull())
         changed.postValue((changed.value ?: 0) + 1)
     }
 
