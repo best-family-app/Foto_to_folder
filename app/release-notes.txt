@@ -1,1 +1,1 @@
-Miniatura vlevo dole otevře rovnou náhled neodeslaných fotek přes celou obrazovku (od nejnovější, švihnutím dál); zpět vrací ke kameře. Přehled je dál pod tlačítkem Galerie.
+Miniatura vlevo dole ukazuje vždy nejnovější neodeslanou fotku – po smazání nebo odeslání se změní; když není nic k odeslání, je prázdná.
