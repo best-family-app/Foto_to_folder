@@ -1,1 +1,1 @@
-Na serveru: „+ Nová složka“ (s volbou Hned fotit sem) a přejmenování prázdné složky podržením. Jen uvnitř složky z nastavení serveru; nic se nepřepíše ani nesmaže.
+Dolní navigační lišta (Zpět / Přehled aplikací / Domů) je stále vidět – na hlavní obrazovce i v prohlížení fotek. Horní stavový řádek zůstává skrytý.
