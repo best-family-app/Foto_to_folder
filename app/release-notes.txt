@@ -1,1 +1,1 @@
-Oprava pádu při „Odeslat vše“ u velkého počtu fotek (seznam souborů se už nepředává přes omezenou paměť úlohy). Počítadlo nahoře počítá fotky ve zvolené složce včetně složek podle data.
+Oznámení po odeslání po složkách (např. „Řecko 2026 – 172 z 172“), při chybě s důvodem. Ťuknutím na oznámení nebo v Galerii (Poslední odeslání ›) se otevře přehled s možností Odeslat zbývající.
