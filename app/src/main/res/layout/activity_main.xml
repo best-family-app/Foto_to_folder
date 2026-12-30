@@ -101,15 +101,26 @@
             android:layout_marginTop="10dp"
             android:orientation="horizontal">
 
-            <TextView
-                android:id="@+id/photos"
+            <!-- ikona hned u textu, obojí uprostřed poloviny; ťuknutí kamkoli do poloviny -->
+            <FrameLayout
+                android:id="@+id/photos_box"
                 style="@style/HalfButton"
-                android:layout_marginEnd="5dp" />
+                android:layout_marginEnd="5dp">
 
-            <TextView
-                android:id="@+id/settings"
+                <TextView
+                    android:id="@+id/photos"
+                    style="@style/HalfButtonText" />
+            </FrameLayout>
+
+            <FrameLayout
+                android:id="@+id/settings_box"
                 style="@style/HalfButton"
-                android:layout_marginStart="5dp" />
+                android:layout_marginStart="5dp">
+
+                <TextView
+                    android:id="@+id/settings"
+                    style="@style/HalfButtonText" />
+            </FrameLayout>
         </LinearLayout>
 
         <TextView
@@ -277,27 +288,50 @@
             android:paddingBottom="6dp"
             android:visibility="gone">
 
-            <TextView
-                android:id="@+id/flash_mode"
-                style="@style/QuickButton" />
+            <HorizontalScrollView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:fadingEdgeLength="24dp"
+                android:requiresFadingEdge="horizontal"
+                android:scrollbars="none">
 
-            <TextView
-                android:id="@+id/timer"
-                style="@style/QuickButton" />
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal">
 
-            <TextView
-                android:id="@+id/ratio"
-                style="@style/QuickButton" />
+                    <TextView
+                        android:id="@+id/flash_mode"
+                        style="@style/QuickBarButton" />
 
-            <TextView
-                android:id="@+id/hdr"
-                style="@style/QuickButton"
-                android:visibility="gone" />
+                    <TextView
+                        android:id="@+id/timer"
+                        style="@style/QuickBarButton" />
 
-            <TextView
-                android:id="@+id/torch"
-                style="@style/QuickButton"
-                android:visibility="gone" />
+                    <TextView
+                        android:id="@+id/palm_btn"
+                        style="@style/QuickBarButton" />
+
+                    <TextView
+                        android:id="@+id/ratio"
+                        style="@style/QuickBarButton" />
+
+                    <TextView
+                        android:id="@+id/res_btn"
+                        style="@style/QuickBarButton" />
+
+                    <TextView
+                        android:id="@+id/torch"
+                        style="@style/QuickBarButton"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/hdr"
+                        style="@style/QuickBarButton"
+                        android:visibility="gone" />
+                </LinearLayout>
+            </HorizontalScrollView>
 
             <TextView
                 android:id="@+id/quick_close"
