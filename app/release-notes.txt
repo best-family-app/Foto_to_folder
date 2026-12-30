@@ -1,7 +1,2 @@
-Nové záhlaví: jen Galerie | Nastavení. Blesk, časovač, poměr a kvalita, svítilna a HDR jsou v liště ⠿ vpravo u zoomu.
-Časovač: nabídka 2 / 5 / 10 s a focení gestem (dlaň).
-Rychlá volba kvality: foto poměr a rozlišení, video kvalita a fps.
-Počítadlo nahoře: fotky · videa · ☁ k odeslání. Odznak na rohu miniatury.
-Video: při nahrávání pauza a stop vedle sebe.
-Náhled: videa se přehrávají přímo v aplikaci (posuvník, ztlumení), pás miniatur dole, otáčení na šířku (TV/Smart View).
-Videa ze serveru jen přes Wi-Fi (lze změnit v Nastavení → Další). Opraveno švihání u videí.
+Záhlaví: Galerie | Nastavení s ikonou u textu a šedým podkladem.
+Lišta ⠿: každá volba zvlášť (Blesk, Časovač, Gesto, Poměr, Rozlišení, Svítilna, HDR; ve videu Kvalita a fps). Ťuknutí přepne na další hodnotu. Když se nevejde, lišta se posouvá.
