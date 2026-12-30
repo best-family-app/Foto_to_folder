@@ -411,6 +411,7 @@ class MainActivity : ComponentActivity() {
         SyncStore.cancelLegacy(this)
         cleanupAfterUpdate()
         handleLastUploadIntent(intent)
+        ui.postDelayed({ offerCrashReport() }, 800)
 
         exposureBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar, progress: Int, fromUser: Boolean) {
@@ -499,6 +500,36 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleLastUploadIntent(intent)
+    }
+
+    /** Aplikace minule spadla → nabídnout popis chyby ke sdílení (soubor se pak smaže). */
+    private fun offerCrashReport() {
+        val f = App.crashFile(this)
+        if (!f.exists()) return
+        val text = runCatching { f.readText() }.getOrDefault("")
+        f.delete()
+        if (text.isBlank()) return
+        AlertDialog.Builder(this)
+            .setCustomTitle(xTitle("Aplikace minule spadla"))
+            .setMessage("Popis chyby pomůže najít příčinu. Pošli ho přes Sdílet (např. do chatu s Claude) – nic se neposílá samo.\n\n" +
+                text.lineSequence().take(8).joinToString("\n"))
+            .setPositiveButton("Sdílet") { _, _ ->
+                runCatching {
+                    startActivity(Intent.createChooser(
+                        Intent(Intent.ACTION_SEND).setType("text/plain")
+                            .putExtra(Intent.EXTRA_SUBJECT, "Foto do složky – pád aplikace")
+                            .putExtra(Intent.EXTRA_TEXT, text),
+                        "Sdílet popis chyby"))
+                }
+            }
+            .setNeutralButton("Kopírovat") { _, _ ->
+                val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("Pád aplikace", text))
+                Toast.makeText(this, "Popis chyby zkopírován", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Zavřít", null)
+            .show()
+            .pauseCamera()
     }
 
     /** Ťuknutí na oznámení po odeslání → okno „Poslední odeslání“. */
