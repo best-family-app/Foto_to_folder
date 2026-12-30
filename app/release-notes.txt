@@ -1,1 +1,1 @@
-Oznámení po odeslání po složkách (např. „Řecko 2026 – 172 z 172“), při chybě s důvodem. Ťuknutím na oznámení nebo v Galerii (Poslední odeslání ›) se otevře přehled s možností Odeslat zbývající.
+Záznam pádů: když aplikace spadne, při dalším spuštění nabídne popis chyby ke sdílení nebo zkopírování (nic se neposílá samo).
