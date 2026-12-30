@@ -92,58 +92,24 @@
                 android:singleLine="true"
                 android:textColor="#B3FFFFFF"
                 android:textSize="12sp" />
-
-            <TextView
-                android:id="@+id/upload"
-                android:layout_width="wrap_content"
-                android:layout_height="36dp"
-                android:background="@drawable/pill"
-                android:drawablePadding="6dp"
-                android:gravity="center_vertical"
-                android:paddingStart="12dp"
-                android:paddingEnd="14dp"
-                android:singleLine="true"
-                android:textColor="#FFFFFF"
-                android:textSize="15sp"
-                android:visibility="gone" />
         </LinearLayout>
 
+        <!-- jen dvě nízká tlačítka: Galerie | Nastavení (ostatní volby jsou v liště ⠿ dole) -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:gravity="top"
+            android:layout_marginTop="10dp"
             android:orientation="horizontal">
 
             <TextView
-                android:id="@+id/flash_mode"
-                style="@style/QuickButton" />
-
-            <TextView
-                android:id="@+id/timer"
-                style="@style/QuickButton" />
-
-            <TextView
-                android:id="@+id/ratio"
-                style="@style/QuickButton" />
-
-            <TextView
-                android:id="@+id/hdr"
-                style="@style/QuickButton"
-                android:visibility="gone" />
-
-            <TextView
-                android:id="@+id/torch"
-                style="@style/QuickButton"
-                android:visibility="gone" />
+                android:id="@+id/photos"
+                style="@style/HalfButton"
+                android:layout_marginEnd="5dp" />
 
             <TextView
                 android:id="@+id/settings"
-                style="@style/QuickButton" />
-
-            <TextView
-                android:id="@+id/photos"
-                style="@style/QuickButton" />
+                style="@style/HalfButton"
+                android:layout_marginStart="5dp" />
         </LinearLayout>
 
         <TextView
@@ -296,6 +262,56 @@
                 android:layout_weight="1" />
         </LinearLayout>
 
+        <!-- lišta rychlých voleb (otevírá ⠿ vpravo u zoomu) -->
+        <LinearLayout
+            android:id="@+id/quick_bar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp"
+            android:background="@drawable/pill"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="4dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="4dp"
+            android:paddingBottom="6dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/flash_mode"
+                style="@style/QuickButton" />
+
+            <TextView
+                android:id="@+id/timer"
+                style="@style/QuickButton" />
+
+            <TextView
+                android:id="@+id/ratio"
+                style="@style/QuickButton" />
+
+            <TextView
+                android:id="@+id/hdr"
+                style="@style/QuickButton"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/torch"
+                style="@style/QuickButton"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/quick_close"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:clickable="true"
+                android:contentDescription="Zavřít volby"
+                android:focusable="true"
+                android:gravity="center"
+                android:text="✕"
+                android:textColor="#FFFFFF"
+                android:textSize="18sp" />
+        </LinearLayout>
+
         <!-- zoom: tlačítka, po podržení posuvník -->
         <FrameLayout
             android:layout_width="match_parent"
@@ -307,7 +323,29 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="center"
+                android:paddingStart="56dp"
+                android:paddingEnd="56dp"
                 android:orientation="horizontal" />
+
+            <!-- ⠿ další volby (blesk, časovač, poměr a kvalita, svítilna, HDR); vedle jsou vidět aktivní volby -->
+            <TextView
+                android:id="@+id/quick_toggle"
+                android:maxWidth="130dp"
+                android:ellipsize="end"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_gravity="end|center_vertical"
+                android:background="@drawable/pill"
+                android:clickable="true"
+                android:contentDescription="Další volby"
+                android:drawablePadding="4dp"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:singleLine="true"
+                android:textColor="#FFD54F"
+                android:textSize="12sp" />
 
             <LinearLayout
                 android:id="@+id/zoom_slider_row"
@@ -378,29 +416,36 @@
                 android:clickable="true"
                 android:focusable="true">
 
-                <ImageView
-                    android:id="@+id/last_thumb"
-                    android:layout_width="54dp"
-                    android:layout_height="54dp"
-                    android:layout_gravity="center"
-                    android:contentDescription="Galerie"
-                    android:scaleType="centerCrop" />
+                <FrameLayout
+                    android:layout_width="66dp"
+                    android:layout_height="64dp"
+                    android:layout_gravity="center">
 
-                <TextView
-                    android:id="@+id/thumb_badge"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_gravity="top|center_horizontal"
-                    android:layout_marginStart="44dp"
-                    android:background="@drawable/chip_on"
-                    android:minWidth="20dp"
-                    android:gravity="center"
-                    android:paddingStart="5dp"
-                    android:paddingEnd="5dp"
-                    android:textColor="#000000"
-                    android:textSize="11sp"
-                    android:textStyle="bold"
-                    android:visibility="gone" />
+                    <ImageView
+                        android:id="@+id/last_thumb"
+                        android:layout_width="54dp"
+                        android:layout_height="54dp"
+                        android:layout_gravity="center"
+                        android:contentDescription="Galerie"
+                        android:scaleType="centerCrop" />
+
+                    <!-- počet k odeslání na pravém horním rohu miniatury -->
+                    <TextView
+                        android:id="@+id/thumb_badge"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="top|end"
+                        android:background="@drawable/chip_on"
+                        android:gravity="center"
+                        android:minWidth="20dp"
+                        android:paddingStart="5dp"
+                        android:paddingEnd="5dp"
+                        android:singleLine="true"
+                        android:textColor="#000000"
+                        android:textSize="11sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
+                </FrameLayout>
             </FrameLayout>
 
             <View
@@ -427,6 +472,18 @@
                     android:clickable="true"
                     android:contentDescription="Přepnout kameru"
                     android:focusable="true" />
+
+                <!-- při nahrávání videa: pauza / pokračovat (stop je spoušť) -->
+                <TextView
+                    android:id="@+id/pause_btn"
+                    android:layout_width="54dp"
+                    android:layout_height="54dp"
+                    android:layout_gravity="center"
+                    android:clickable="true"
+                    android:contentDescription="Pozastavit nahrávání"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:visibility="gone" />
             </FrameLayout>
         </LinearLayout>
     </LinearLayout>
