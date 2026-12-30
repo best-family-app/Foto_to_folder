@@ -1,2 +1,1 @@
-Záhlaví: Galerie | Nastavení s ikonou u textu a šedým podkladem.
-Lišta ⠿: každá volba zvlášť (Blesk, Časovač, Gesto, Poměr, Rozlišení, Svítilna, HDR; ve videu Kvalita a fps). Ťuknutí přepne na další hodnotu. Když se nevejde, lišta se posouvá.
+Lišta ⠿: volby jsou zase rozbalovací (Blesk, Časovač, Gesto, Poměr, Rozlišení; ve videu Kvalita a fps). Šipka › ukazuje, že lišta pokračuje (posun švihnutím).
