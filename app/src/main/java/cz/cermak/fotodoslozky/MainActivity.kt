@@ -162,6 +162,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var timerBtn: TextView
     private lateinit var ratioBtn: TextView
     private lateinit var hdrBtn: TextView
+    private lateinit var palmBtn: TextView
+    private lateinit var resBtn: TextView
     private lateinit var flipBtn: TextView
     private lateinit var shutter: View
     private lateinit var modeRow: LinearLayout
@@ -332,6 +334,8 @@ class MainActivity : ComponentActivity() {
         timerBtn = findViewById(R.id.timer)
         ratioBtn = findViewById(R.id.ratio)
         hdrBtn = findViewById(R.id.hdr)
+        palmBtn = findViewById(R.id.palm_btn)
+        resBtn = findViewById(R.id.res_btn)
         flipBtn = findViewById(R.id.flip)
         thumbBox = findViewById(R.id.thumb_box)
         lastThumb = findViewById(R.id.last_thumb)
@@ -378,8 +382,9 @@ class MainActivity : ComponentActivity() {
         keepNavBar(window, preview.parent as View)
 
         setupShutter()
-        settingsBtn.setOnClickListener { showSettings() }
-        photosBtn.setOnClickListener { showSyncList() }
+        // ťuknutí kamkoli do poloviny (podklad je rodič textu)
+        findViewById<View>(R.id.settings_box).setOnClickListener { if (settingsBtn.isEnabled) showSettings() }
+        findViewById<View>(R.id.photos_box).setOnClickListener { if (photosBtn.isEnabled) showSyncList() }
         torchBtn.setOnClickListener {
             torchOn = !torchOn
             camera?.cameraControl?.enableTorch(torchOn)
@@ -395,10 +400,43 @@ class MainActivity : ComponentActivity() {
             imageCapture?.flashMode = next
             updateTopBar()
         }
-        timerBtn.setOnClickListener { showTimerMenu() }
+        // každá volba zvlášť, ťuknutí = další hodnota (jako fotoaparát Samsungu)
+        timerBtn.setOnClickListener {
+            val next = when (prefs.getInt(KEY_TIMER, 0)) { 0 -> 2; 2 -> 5; 5 -> 10; else -> 0 }
+            prefs.edit().putInt(KEY_TIMER, next).apply()
+            updateTopBar()
+        }
+        palmBtn.setOnClickListener {
+            prefs.edit().putBoolean(KEY_PALM, !prefs.getBoolean(KEY_PALM, false)).apply()
+            updateTopBar()
+            startCamera()   // gesto potřebuje analýzu náhledu
+        }
         ratioBtn.setOnClickListener {
             if (recording != null) return@setOnClickListener
-            showQualityMenu()
+            if (mode == Mode.VIDEO) {
+                // kvalita videa: jen ty, které kamera umí (4K → FHD → HD → SD → 4K)
+                val sup = supportedVideoQualities().sorted()
+                val cur = prefs.getInt(KEY_VIDEO_Q, 1)
+                val next = sup.firstOrNull { it > cur } ?: sup.first()
+                prefs.edit().putInt(KEY_VIDEO_Q, next).apply()
+            } else {
+                prefs.edit().putBoolean(KEY_RATIO_169, !is169()).apply()
+            }
+            updateTopBar()
+            startCamera()
+        }
+        resBtn.setOnClickListener {
+            if (recording != null) return@setOnClickListener
+            if (mode == Mode.VIDEO) {
+                val fpsValues = (caps?.fps?.takeIf { it.isNotEmpty() } ?: listOf(30)).sorted()
+                val cur = prefs.getInt(KEY_FPS, 30)
+                val next = fpsValues.firstOrNull { it > cur } ?: fpsValues.first()
+                prefs.edit().putInt(KEY_FPS, next).apply()
+            } else {
+                prefs.edit().putInt(KEY_PHOTO_RES, (prefs.getInt(KEY_PHOTO_RES, 0) + 1) % 3).apply()
+            }
+            updateTopBar()
+            startCamera()
         }
         hdrBtn.setOnClickListener {
             prefs.edit().putBoolean(KEY_HDR, !prefs.getBoolean(KEY_HDR, false)).apply()
@@ -1002,15 +1040,19 @@ class MainActivity : ComponentActivity() {
             else -> Ui.quick(flashBtn, R.drawable.ic_flash_off, "Blesk vyp", false)
         }
         val t = prefs.getInt(KEY_TIMER, 0)
-        val palmOn = palmUsable() && prefs.getBoolean(KEY_PALM, false)
-        val timerLabel = when {
-            palmOn && t > 0 -> "✋ $t s"
-            palmOn -> "✋"
-            t > 0 -> "$t s"
-            else -> "Časovač"
+        Ui.quick(timerBtn, R.drawable.ic_timer, if (t == 0) "Časovač" else "$t s", t > 0)
+        val palmOn = prefs.getBoolean(KEY_PALM, false)
+        palmBtn.visibility = if (palmUsable()) View.VISIBLE else View.GONE
+        Ui.quick(palmBtn, R.drawable.ic_hand, "Gesto", palmOn)
+        if (mode == Mode.VIDEO) {
+            val q = listOf("4K", "FHD", "HD", "SD")[prefs.getInt(KEY_VIDEO_Q, 1).coerceIn(0, 3)]
+            Ui.quick(ratioBtn, R.drawable.ic_video, q, false)
+            Ui.quick(resBtn, R.drawable.ic_timer, "${prefs.getInt(KEY_FPS, 30)} fps", false)
+        } else {
+            Ui.quick(ratioBtn, R.drawable.ic_ratio, if (is169()) "16:9" else "4:3", false)
+            val r = listOf("Max", "4 MPx", "2 MPx")[prefs.getInt(KEY_PHOTO_RES, 0).coerceIn(0, 2)]
+            Ui.quick(resBtn, R.drawable.ic_photo, r, false)
         }
-        Ui.quick(timerBtn, R.drawable.ic_timer, timerLabel, t > 0 || palmOn)
-        Ui.quick(ratioBtn, R.drawable.ic_ratio, qualityLabel(), false)
         val hdrOn = prefs.getBoolean(KEY_HDR, false)
         hdrBtn.visibility = if (mode == Mode.PHOTO && hdrAvailable) View.VISIBLE else View.GONE
         Ui.quick(hdrBtn, R.drawable.ic_hdr, "HDR", hdrOn)
@@ -1052,49 +1094,6 @@ class MainActivity : ComponentActivity() {
     /** Gesto dlaní jde jen ve FOTO, PRO a PORTRÉT (ne ve VIDEU a v NOCI). */
     private fun palmUsable() = mode == Mode.PHOTO || mode == Mode.PRO || mode == Mode.PORTRAIT
 
-    /** Časovač: Vypnuto / 2 / 5 / 10 s a zaškrtávací Focení gestem (standardní rozbalovací nabídka). */
-    private fun showTimerMenu() {
-        val pm = android.widget.PopupMenu(this, timerBtn)
-        val cur = prefs.getInt(KEY_TIMER, 0)
-        val values = listOf(0, 2, 5, 10)
-        values.forEachIndexed { i, v ->
-            pm.menu.add(1, i, i, if (v == 0) "Časovač vypnutý" else "Časovač $v s").isChecked = v == cur
-        }
-        pm.menu.setGroupCheckable(1, true, true)
-        if (palmUsable()) {
-            pm.menu.add(2, 100, 100, "Focení gestem (dlaň ✋)").apply {
-                isCheckable = true
-                isChecked = prefs.getBoolean(KEY_PALM, false)
-            }
-        }
-        pm.setOnMenuItemClickListener { item ->
-            if (item.itemId == 100) {
-                prefs.edit().putBoolean(KEY_PALM, !prefs.getBoolean(KEY_PALM, false)).apply()
-                updateTopBar()
-                startCamera()   // gesto potřebuje analýzu náhledu
-            } else {
-                prefs.edit().putInt(KEY_TIMER, values[item.itemId]).apply()
-                updateTopBar()
-            }
-            true
-        }
-        pm.show()
-    }
-
-    /** Popisek tlačítka kvality: foto „4:3“ (a menší rozlišení), video „FHD 30“. */
-    private fun qualityLabel(): String {
-        if (mode == Mode.VIDEO) {
-            val q = listOf("4K", "FHD", "HD", "SD")[prefs.getInt(KEY_VIDEO_Q, 1).coerceIn(0, 3)]
-            return "$q ${prefs.getInt(KEY_FPS, 30)}"
-        }
-        val r = if (is169()) "16:9" else "4:3"
-        return when (prefs.getInt(KEY_PHOTO_RES, 0)) {
-            1 -> "$r · 4M"
-            2 -> "$r · 2M"
-            else -> r
-        }
-    }
-
     /** Kvalita videa, kterou kamera umí (při chybě všechny – CameraX stejně zvolí nejbližší nižší). */
     private fun supportedVideoQualities(): Set<Int> {
         val all = setOf(0, 1, 2, 3)
@@ -1104,47 +1103,6 @@ class MainActivity : ComponentActivity() {
             val m = mapOf(Quality.UHD to 0, Quality.FHD to 1, Quality.HD to 2, Quality.SD to 3)
             sup.mapNotNull { m[it] }.toSet().ifEmpty { all }
         }.getOrDefault(all)
-    }
-
-    /** Rychlá volba kvality: foto = poměr + rozlišení, video = kvalita + snímková frekvence. Stejné hodnoty jako v Nastavení. */
-    private fun showQualityMenu() {
-        val pm = android.widget.PopupMenu(this, ratioBtn)
-        val m = pm.menu
-        if (mode == Mode.VIDEO) {
-            val names = listOf("4K (UHD)", "Full HD 1080p", "HD 720p", "SD 480p")
-            val sup = supportedVideoQualities()
-            val cur = prefs.getInt(KEY_VIDEO_Q, 1)
-            names.forEachIndexed { i, n -> if (i in sup) m.add(1, i, i, n).isChecked = i == cur }
-            m.setGroupCheckable(1, true, true)
-            val fpsValues = (caps?.fps?.takeIf { it.isNotEmpty() } ?: listOf(30))
-            val curFps = prefs.getInt(KEY_FPS, 30)
-            fpsValues.forEachIndexed { i, f -> m.add(2, 200 + i, 10 + i, "$f fps").isChecked = f == curFps }
-            m.setGroupCheckable(2, true, true)
-            pm.setOnMenuItemClickListener { item ->
-                if (item.itemId >= 200) prefs.edit().putInt(KEY_FPS, fpsValues[item.itemId - 200]).apply()
-                else prefs.edit().putInt(KEY_VIDEO_Q, item.itemId).apply()
-                updateTopBar()
-                startCamera()
-                true
-            }
-        } else {
-            val wide = is169()
-            m.add(1, 0, 0, "Poměr 4:3").isChecked = !wide
-            m.add(1, 1, 1, "Poměr 16:9").isChecked = wide
-            m.setGroupCheckable(1, true, true)
-            val res = listOf("Rozlišení maximální", "Rozlišení střední (~4 MPx)", "Rozlišení nízké (~2 MPx)")
-            val cur = prefs.getInt(KEY_PHOTO_RES, 0)
-            res.forEachIndexed { i, n -> m.add(2, 100 + i, 10 + i, n).isChecked = i == cur }
-            m.setGroupCheckable(2, true, true)
-            pm.setOnMenuItemClickListener { item ->
-                if (item.itemId >= 100) prefs.edit().putInt(KEY_PHOTO_RES, item.itemId - 100).apply()
-                else prefs.edit().putBoolean(KEY_RATIO_169, item.itemId == 1).apply()
-                updateTopBar()
-                startCamera()
-                true
-            }
-        }
-        pm.show()
     }
 
     /** Přední ↔ zadní kamera (tlačítko nahoře nebo švihnutí do strany). */
@@ -2294,7 +2252,8 @@ class MainActivity : ComponentActivity() {
     private fun setRecordingUi(rec: Boolean) {
         val en = !rec
         val a = if (rec) 0.35f else 1f
-        for (v in listOf<View>(modeRow, flipBtn, ratioBtn, settingsBtn, photosBtn, timerBtn)) {
+        for (v in listOf<View>(modeRow, flipBtn, ratioBtn, resBtn, palmBtn, settingsBtn, photosBtn, timerBtn,
+            findViewById(R.id.settings_box), findViewById(R.id.photos_box))) {
             v.isEnabled = en
             v.alpha = a
         }
