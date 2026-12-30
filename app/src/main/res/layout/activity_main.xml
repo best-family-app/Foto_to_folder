@@ -289,6 +289,7 @@
             android:visibility="gone">
 
             <HorizontalScrollView
+                android:id="@+id/quick_scroll"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
@@ -332,6 +333,18 @@
                         android:visibility="gone" />
                 </LinearLayout>
             </HorizontalScrollView>
+
+            <!-- jen ukazatel, že lišta pokračuje (posouvá se švihnutím) -->
+            <TextView
+                android:id="@+id/quick_more"
+                android:layout_width="16dp"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:importantForAccessibility="no"
+                android:text="›"
+                android:textColor="#FFFFFF"
+                android:textSize="22sp"
+                android:visibility="invisible" />
 
             <TextView
                 android:id="@+id/quick_close"
