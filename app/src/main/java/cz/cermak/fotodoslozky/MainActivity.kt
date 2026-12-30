@@ -103,7 +103,10 @@ class MainActivity : ComponentActivity() {
     private lateinit var countdownText: TextView
     private lateinit var folderText: TextView
     private lateinit var countText: TextView
-    private lateinit var uploadBtn: TextView
+    private lateinit var quickBar: View
+    private lateinit var quickToggle: TextView
+    private lateinit var pauseBtn: TextView
+    private var recPaused = false
     private lateinit var lastText: TextView
     private lateinit var recText: TextView
     private lateinit var lockLabel: TextView
@@ -316,7 +319,6 @@ class MainActivity : ComponentActivity() {
         countdownText = findViewById(R.id.countdown)
         folderText = findViewById(R.id.folder)
         countText = findViewById(R.id.count)
-        uploadBtn = findViewById(R.id.upload)
         lastText = findViewById(R.id.last)
         recText = findViewById(R.id.rec)
         lockLabel = findViewById(R.id.lock_label)
@@ -339,8 +341,20 @@ class MainActivity : ComponentActivity() {
         flipBtn.background = Ui.circleIcon(this, R.drawable.ic_flip, false, 54)
         lastThumb.background = Ui.round(this, 0x33FFFFFF, 14)
         Ui.clipRound(lastThumb, 14)
-        Ui.quick(settingsBtn, R.drawable.ic_gear, "Nastavení", false)
-        Ui.quick(photosBtn, R.drawable.ic_photo, "Galerie", false)
+        // záhlaví: jen dvě nízká tlačítka na půl šířky
+        photosBtn.text = "Galerie"
+        Ui.startIcon(photosBtn, R.drawable.ic_photo)
+        settingsBtn.text = "Nastavení"
+        Ui.startIcon(settingsBtn, R.drawable.ic_gear)
+        // lišta rychlých voleb (⠿ vpravo u zoomu); pamatuje si, zda byla otevřená
+        quickBar = findViewById(R.id.quick_bar)
+        quickToggle = findViewById(R.id.quick_toggle)
+        pauseBtn = findViewById(R.id.pause_btn)
+        pauseBtn.background = Ui.circleIcon(this, R.drawable.ic_pause, false, 54)
+        quickBar.visibility = if (prefs.getBoolean(KEY_QUICK_OPEN, false)) View.VISIBLE else View.GONE
+        quickToggle.setOnClickListener { setQuickBar(quickBar.visibility != View.VISIBLE) }
+        findViewById<View>(R.id.quick_close).setOnClickListener { setQuickBar(false) }
+        pauseBtn.setOnClickListener { togglePause() }
         shutter = findViewById(R.id.shutter)
         modeRow = findViewById(R.id.mode_row)
         zoomRow = findViewById(R.id.zoom_row)
@@ -381,16 +395,10 @@ class MainActivity : ComponentActivity() {
             imageCapture?.flashMode = next
             updateTopBar()
         }
-        timerBtn.setOnClickListener {
-            val next = when (prefs.getInt(KEY_TIMER, 0)) { 0 -> 2; 2 -> 5; 5 -> 10; else -> 0 }
-            prefs.edit().putInt(KEY_TIMER, next).apply()
-            updateTopBar()
-        }
+        timerBtn.setOnClickListener { showTimerMenu() }
         ratioBtn.setOnClickListener {
             if (recording != null) return@setOnClickListener
-            prefs.edit().putBoolean(KEY_RATIO_169, !is169()).apply()
-            updateTopBar()
-            startCamera()
+            showQualityMenu()
         }
         hdrBtn.setOnClickListener {
             prefs.edit().putBoolean(KEY_HDR, !prefs.getBoolean(KEY_HDR, false)).apply()
@@ -398,7 +406,6 @@ class MainActivity : ComponentActivity() {
             startCamera()
         }
         flipBtn.setOnClickListener { flipCamera() }
-        // počet k odeslání vpravo nahoře je jen informace (okno otevírá tlačítko Galerie a miniatura)
         // miniatura vlevo dole: rovnou náhled neodeslaných fotek (jako fotoaparát Samsungu)
         thumbBox.setOnClickListener { showSyncList(direct = true) }
         folderText.setOnClickListener { showSubfolderPicker() }
@@ -995,8 +1002,15 @@ class MainActivity : ComponentActivity() {
             else -> Ui.quick(flashBtn, R.drawable.ic_flash_off, "Blesk vyp", false)
         }
         val t = prefs.getInt(KEY_TIMER, 0)
-        Ui.quick(timerBtn, R.drawable.ic_timer, if (t == 0) "Časovač" else "$t s", t > 0)
-        Ui.quick(ratioBtn, R.drawable.ic_ratio, if (is169()) "16:9" else "4:3", false)
+        val palmOn = palmUsable() && prefs.getBoolean(KEY_PALM, false)
+        val timerLabel = when {
+            palmOn && t > 0 -> "✋ $t s"
+            palmOn -> "✋"
+            t > 0 -> "$t s"
+            else -> "Časovač"
+        }
+        Ui.quick(timerBtn, R.drawable.ic_timer, timerLabel, t > 0 || palmOn)
+        Ui.quick(ratioBtn, R.drawable.ic_ratio, qualityLabel(), false)
         val hdrOn = prefs.getBoolean(KEY_HDR, false)
         hdrBtn.visibility = if (mode == Mode.PHOTO && hdrAvailable) View.VISIBLE else View.GONE
         Ui.quick(hdrBtn, R.drawable.ic_hdr, "HDR", hdrOn)
@@ -1004,6 +1018,133 @@ class MainActivity : ComponentActivity() {
         grid.visibility = if (gridOn) View.VISIBLE else View.GONE
         grid.ratio = if (is169()) 16f / 9f else 4f / 3f
         flipBtn.contentDescription = if (prefs.getBoolean(KEY_FRONT, false)) "Přepnout na zadní kameru" else "Přepnout na přední kameru"
+        updateQuickToggle()
+    }
+
+    // ---------- lišta rychlých voleb ⠿ ----------
+
+    private fun setQuickBar(open: Boolean) {
+        quickBar.visibility = if (open) View.VISIBLE else View.GONE
+        prefs.edit().putBoolean(KEY_QUICK_OPEN, open).apply()
+        updateQuickToggle()
+    }
+
+    /** ⠿ a vedle něj aktivní volby (např. „⏱5 ✋ ⚡“), aby byly vidět i při zavřené liště. */
+    private fun updateQuickToggle() {
+        if (!::quickToggle.isInitialized) return
+        val parts = ArrayList<String>()
+        val photoLike = mode == Mode.PHOTO || mode == Mode.PRO || (mode == Mode.PORTRAIT && !bokehActive)
+        if (photoLike && flashBtn.visibility == View.VISIBLE) when (flashMode()) {
+            ImageCapture.FLASH_MODE_AUTO -> parts += "⚡A"
+            ImageCapture.FLASH_MODE_ON -> parts += "⚡"
+        }
+        val t = prefs.getInt(KEY_TIMER, 0)
+        if (t > 0) parts += "⏱$t"
+        if (palmUsable() && prefs.getBoolean(KEY_PALM, false)) parts += "✋"
+        if (torchOn) parts += "🔦"
+        if (mode == Mode.PHOTO && hdrAvailable && prefs.getBoolean(KEY_HDR, false)) parts += "HDR"
+        val open = quickBar.visibility == View.VISIBLE
+        quickToggle.text = if (open) "" else parts.joinToString(" ")
+        quickToggle.compoundDrawablePadding = if (quickToggle.text.isEmpty()) 0 else dp(4)
+        Ui.startIcon(quickToggle, R.drawable.ic_more, if (open) ACCENT else Color.WHITE, 20)
+    }
+
+    /** Gesto dlaní jde jen ve FOTO, PRO a PORTRÉT (ne ve VIDEU a v NOCI). */
+    private fun palmUsable() = mode == Mode.PHOTO || mode == Mode.PRO || mode == Mode.PORTRAIT
+
+    /** Časovač: Vypnuto / 2 / 5 / 10 s a zaškrtávací Focení gestem (standardní rozbalovací nabídka). */
+    private fun showTimerMenu() {
+        val pm = android.widget.PopupMenu(this, timerBtn)
+        val cur = prefs.getInt(KEY_TIMER, 0)
+        val values = listOf(0, 2, 5, 10)
+        values.forEachIndexed { i, v ->
+            pm.menu.add(1, i, i, if (v == 0) "Časovač vypnutý" else "Časovač $v s").isChecked = v == cur
+        }
+        pm.menu.setGroupCheckable(1, true, true)
+        if (palmUsable()) {
+            pm.menu.add(2, 100, 100, "Focení gestem (dlaň ✋)").apply {
+                isCheckable = true
+                isChecked = prefs.getBoolean(KEY_PALM, false)
+            }
+        }
+        pm.setOnMenuItemClickListener { item ->
+            if (item.itemId == 100) {
+                prefs.edit().putBoolean(KEY_PALM, !prefs.getBoolean(KEY_PALM, false)).apply()
+                updateTopBar()
+                startCamera()   // gesto potřebuje analýzu náhledu
+            } else {
+                prefs.edit().putInt(KEY_TIMER, values[item.itemId]).apply()
+                updateTopBar()
+            }
+            true
+        }
+        pm.show()
+    }
+
+    /** Popisek tlačítka kvality: foto „4:3“ (a menší rozlišení), video „FHD 30“. */
+    private fun qualityLabel(): String {
+        if (mode == Mode.VIDEO) {
+            val q = listOf("4K", "FHD", "HD", "SD")[prefs.getInt(KEY_VIDEO_Q, 1).coerceIn(0, 3)]
+            return "$q ${prefs.getInt(KEY_FPS, 30)}"
+        }
+        val r = if (is169()) "16:9" else "4:3"
+        return when (prefs.getInt(KEY_PHOTO_RES, 0)) {
+            1 -> "$r · 4M"
+            2 -> "$r · 2M"
+            else -> r
+        }
+    }
+
+    /** Kvalita videa, kterou kamera umí (při chybě všechny – CameraX stejně zvolí nejbližší nižší). */
+    private fun supportedVideoQualities(): Set<Int> {
+        val all = setOf(0, 1, 2, 3)
+        val info = camera?.cameraInfo ?: return all
+        return runCatching {
+            val sup = Recorder.getVideoCapabilities(info).getSupportedQualities(androidx.camera.core.DynamicRange.SDR)
+            val m = mapOf(Quality.UHD to 0, Quality.FHD to 1, Quality.HD to 2, Quality.SD to 3)
+            sup.mapNotNull { m[it] }.toSet().ifEmpty { all }
+        }.getOrDefault(all)
+    }
+
+    /** Rychlá volba kvality: foto = poměr + rozlišení, video = kvalita + snímková frekvence. Stejné hodnoty jako v Nastavení. */
+    private fun showQualityMenu() {
+        val pm = android.widget.PopupMenu(this, ratioBtn)
+        val m = pm.menu
+        if (mode == Mode.VIDEO) {
+            val names = listOf("4K (UHD)", "Full HD 1080p", "HD 720p", "SD 480p")
+            val sup = supportedVideoQualities()
+            val cur = prefs.getInt(KEY_VIDEO_Q, 1)
+            names.forEachIndexed { i, n -> if (i in sup) m.add(1, i, i, n).isChecked = i == cur }
+            m.setGroupCheckable(1, true, true)
+            val fpsValues = (caps?.fps?.takeIf { it.isNotEmpty() } ?: listOf(30))
+            val curFps = prefs.getInt(KEY_FPS, 30)
+            fpsValues.forEachIndexed { i, f -> m.add(2, 200 + i, 10 + i, "$f fps").isChecked = f == curFps }
+            m.setGroupCheckable(2, true, true)
+            pm.setOnMenuItemClickListener { item ->
+                if (item.itemId >= 200) prefs.edit().putInt(KEY_FPS, fpsValues[item.itemId - 200]).apply()
+                else prefs.edit().putInt(KEY_VIDEO_Q, item.itemId).apply()
+                updateTopBar()
+                startCamera()
+                true
+            }
+        } else {
+            val wide = is169()
+            m.add(1, 0, 0, "Poměr 4:3").isChecked = !wide
+            m.add(1, 1, 1, "Poměr 16:9").isChecked = wide
+            m.setGroupCheckable(1, true, true)
+            val res = listOf("Rozlišení maximální", "Rozlišení střední (~4 MPx)", "Rozlišení nízké (~2 MPx)")
+            val cur = prefs.getInt(KEY_PHOTO_RES, 0)
+            res.forEachIndexed { i, n -> m.add(2, 100 + i, 10 + i, n).isChecked = i == cur }
+            m.setGroupCheckable(2, true, true)
+            pm.setOnMenuItemClickListener { item ->
+                if (item.itemId >= 100) prefs.edit().putInt(KEY_PHOTO_RES, item.itemId - 100).apply()
+                else prefs.edit().putBoolean(KEY_RATIO_169, item.itemId == 1).apply()
+                updateTopBar()
+                startCamera()
+                true
+            }
+        }
+        pm.show()
     }
 
     /** Přední ↔ zadní kamera (tlačítko nahoře nebo švihnutí do strany). */
@@ -1020,6 +1161,7 @@ class MainActivity : ComponentActivity() {
 
     private fun updateTorchUi() {
         Ui.quick(torchBtn, R.drawable.ic_torch, "Svítilna", torchOn)
+        updateQuickToggle()
     }
 
     // ---------- spoušť: klepnutí, podržení, samospoušť ----------
@@ -2105,7 +2247,17 @@ class MainActivity : ComponentActivity() {
                     setRecordingUi(true)
                 }
                 is VideoRecordEvent.Status -> {
-                    recText.text = "● " + fmtDuration(ev.recordingStats.recordedDurationNanos)
+                    recText.text = (if (recPaused) "⏸ " else "● ") + fmtDuration(ev.recordingStats.recordedDurationNanos)
+                }
+                is VideoRecordEvent.Pause -> {
+                    recPaused = true
+                    updatePauseUi()
+                    lastText.text = "Pozastaveno"
+                }
+                is VideoRecordEvent.Resume -> {
+                    recPaused = false
+                    updatePauseUi()
+                    lastText.text = "Nahrávám…"
                 }
                 is VideoRecordEvent.Finalize -> {
                     runCatching { pfd.close() }
@@ -2146,9 +2298,50 @@ class MainActivity : ComponentActivity() {
             v.isEnabled = en
             v.alpha = a
         }
+        // při nahrávání: místo přepnutí kamery pauza (stop je spoušť), obě bílé
+        recPaused = false
+        flipBtn.visibility = if (rec) View.INVISIBLE else View.VISIBLE
+        pauseBtn.visibility = if (rec) View.VISIBLE else View.GONE
+        updatePauseUi()
         for (i in 0 until modeRow.childCount) modeRow.getChildAt(i).isEnabled = en
         updateModeUi()
         if (!rec) updateTopBar()
+    }
+
+    /** Pauza / pokračování nahrávání (čas se zastaví, ukazatel bliká). */
+    private fun togglePause() {
+        val r = recording ?: return
+        if (recPaused) r.resume() else r.pause()
+    }
+
+    private val recBlink = object : Runnable {
+        override fun run() {
+            if (!recPaused || recording == null) { recText.alpha = 1f; return }
+            recText.alpha = if (recText.alpha > 0.5f) 0.25f else 1f
+            ui.postDelayed(this, 500)
+        }
+    }
+
+    private fun updatePauseUi() {
+        pauseBtn.background = Ui.circleIcon(this, if (recPaused) R.drawable.ic_rec_dot else R.drawable.ic_pause, false, 54)
+        pauseBtn.contentDescription = if (recPaused) "Pokračovat v nahrávání" else "Pozastavit nahrávání"
+        ui.removeCallbacks(recBlink)
+        recText.alpha = 1f
+        if (recPaused) ui.post(recBlink)
+    }
+
+    /** Je teď telefon na Wi-Fi (nebo kabelu)? */
+    private fun onWifiNow(): Boolean {
+        val cm = getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val c = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
+            c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
+    }
+
+    /** Náhled fotek a videí se otáčí podle telefonu (i pro Smart View na TV); kamera zůstává na výšku. */
+    private fun viewerRotation(on: Boolean) {
+        requestedOrientation = if (on) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+        else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
     }
 
     private fun fmtDuration(nanos: Long): String {
@@ -2493,8 +2686,8 @@ class MainActivity : ComponentActivity() {
                     status.text = ""
                     runCatching {
                         val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.files", f)
-                        startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/*")
-                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                        startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/*")
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Otevřít v…"))
                     }.onFailure { Toast.makeText(this, "Video nejde přehrát: ${it.message}", Toast.LENGTH_SHORT).show() }
                 }
             }) { e2 -> runOnUiThread { status.text = "Chyba: ${e2.message ?: e2.javaClass.simpleName}" } }
@@ -2510,22 +2703,40 @@ class MainActivity : ComponentActivity() {
             val dlg = android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
             val root = android.widget.FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
             val img = ZoomImageView(this)
+            // video ze serveru: stáhne se do mezipaměti a přehraje přímo zde
+            val video = VideoPane(this, prefs)
+            val vwrap = SwipeFrame(this).apply {
+                addView(video, android.widget.FrameLayout.LayoutParams(-1, -1))
+                visibility = View.GONE
+            }
+            val strip = FilmStrip(this)
             val title = TextView(this).apply {
                 setTextColor(Color.WHITE); textSize = 14f
                 setBackgroundResource(R.drawable.top_shade)
                 setPadding(dp(16), dp(28), dp(16), dp(24))
             }
-            val close = TextView(this).apply { Ui.barButton(this, R.drawable.ic_close, "Zavřít") ; setPadding(0, dp(24), 0, dp(56)) }
+            val close = TextView(this).apply { Ui.barButton(this, R.drawable.ic_close, "Zavřít") ; setPadding(0, dp(4), 0, 0) }
             root.addView(img, android.widget.FrameLayout.LayoutParams(-1, -1))
+            root.addView(vwrap, android.widget.FrameLayout.LayoutParams(-1, -1))
             root.addView(title, android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
-            // dole: Sdílet (otevřená fotka je už stažená v telefonu) + Zavřít
-            val share = TextView(this).apply { Ui.barButton(this, R.drawable.ic_share, "Sdílet"); setPadding(0, dp(24), 0, dp(56)) }
+            // dole: pás miniatur, pod ním Sdílet (otevřená fotka je už stažená v telefonu) + Zavřít
+            val share = TextView(this).apply { Ui.barButton(this, R.drawable.ic_share, "Sdílet"); setPadding(0, dp(4), 0, 0) }
             close.layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
             share.layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
-            root.addView(LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                addView(share); addView(close)
-            }, android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+            val bottom = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundResource(R.drawable.bottom_shade)
+                setPadding(0, dp(24), 0, dp(56))
+                addView(strip, LinearLayout.LayoutParams(-1, -2))
+                addView(LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    addView(share); addView(close)
+                }, LinearLayout.LayoutParams(-1, -2))
+            }
+            root.addView(bottom, android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+            bottom.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                if (vwrap.paddingBottom != v.height) vwrap.setPadding(0, 0, 0, v.height)
+            }
             val maxDim = maxOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
 
             var onProgress: ((String, Int) -> Unit)? = null
@@ -2579,11 +2790,25 @@ class MainActivity : ComponentActivity() {
                 highlight = e.name
                 prefs.edit().putString(kPhoto, e.name).apply()
                 title.text = "${idx + 1} / ${list.size}   ${e.name}\n${fmtSize(e.size)}"
+                // pás miniatur: jen už načtené miniatury, nic se kvůli němu nestahuje
+                if (strip.count != list.size) strip.setCount(list.size) { i -> isVideo(list[i].name) }
+                strip.select(idx)
                 if (isVideo(e.name)) {
-                    img.setImageDrawable(Ui.icon(this, R.drawable.ic_video, Color.WHITE, 64))
-                    title.append("  · ťukni pro přehrání")
+                    val cached = RemoteCache.cachedFile(this, cfg, dir, e)
+                    if (cached != null) {
+                        vwrap.visibility = View.VISIBLE
+                        video.setVideo(Uri.fromFile(cached), autoplay = false)
+                    } else {
+                        video.stop()
+                        vwrap.visibility = View.GONE
+                        thumbs.get(dir + "/" + e.name)?.let { img.setImageBitmap(it) }
+                            ?: img.setImageDrawable(Ui.icon(this, R.drawable.ic_video, Color.WHITE, 64))
+                        title.append("  · ťukni pro přehrání")
+                    }
                     return
                 }
+                video.stop()
+                vwrap.visibility = View.GONE
                 val ready = full.get(e.name)
                 if (ready != null) {
                     img.setImageBitmap(ready)
@@ -2609,7 +2834,58 @@ class MainActivity : ComponentActivity() {
             }
             img.onSwipe = { d -> val n = idx + d; if (n in list.indices) { idx = n; show() } }
             img.canSwipe = { d -> (idx + d) in list.indices }
-            img.onTap = { list.getOrNull(idx)?.takeIf { isVideo(it.name) }?.let { openVideo(it) } }
+            vwrap.onSwipe = img.onSwipe
+            vwrap.canSwipe = img.canSwipe
+            img.onTap = {
+                val e = list.getOrNull(idx)
+                if (e != null && isVideo(e.name)) {
+                    // ze serveru jen přes Wi-Fi, pokud v Nastavení není povoleno i přes mobilní data
+                    if (!onWifiNow() && !prefs.getBoolean(KEY_REMOTE_VIDEO_DATA, false)) {
+                        Toast.makeText(this, "Videa ze serveru se přehrávají jen přes Wi-Fi (lze změnit v Nastavení → Další).", Toast.LENGTH_LONG).show()
+                    } else {
+                        val shown = e.name
+                        val base = "${idx + 1} / ${list.size}   ${e.name}\n${fmtSize(e.size)}"
+                        title.text = "$base  · stahuji video…"
+                        session.submit({ up2 ->
+                            val f = RemoteCache.fetch(this, cfg, dir, e, up2) { p ->
+                                runOnUiThread { if (list.getOrNull(idx)?.name == shown) title.text = "$base  · stahuji video $p %" }
+                            }
+                            runOnUiThread {
+                                if (dlg.isShowing && list.getOrNull(idx)?.name == shown) {
+                                    title.text = base
+                                    vwrap.visibility = View.VISIBLE
+                                    video.setVideo(Uri.fromFile(f), autoplay = true)
+                                }
+                            }
+                        }, RemoteSession.NOW) { e2 -> runOnUiThread { title.text = "$base  · chyba: ${e2.message ?: e2.javaClass.simpleName}" } }
+                    }
+                } else {
+                    val v = if (bottom.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                    bottom.visibility = v
+                    title.visibility = v
+                }
+            }
+            video.onError = { msg ->
+                val e = list.getOrNull(idx)
+                if (e != null) AlertDialog.Builder(this)
+                    .setTitle("Video nejde přehrát")
+                    .setMessage(msg)
+                    .setPositiveButton("Otevřít v…") { _, _ -> openVideo(e) }
+                    .setNegativeButton("Zavřít", null)
+                    .show()
+            }
+            strip.onPick = { i -> if (i in list.indices) { idx = i; show() } }
+            strip.bind = { i, iv ->
+                val e = list.getOrNull(i)
+                if (e != null) {
+                    val t = thumbs.get(dir + "/" + e.name)
+                    if (t != null) iv.setImageBitmap(t)
+                    else {
+                        iv.scaleType = android.widget.ImageView.ScaleType.CENTER
+                        iv.setImageDrawable(Ui.icon(this, if (isVideo(e.name)) R.drawable.ic_video else R.drawable.ic_photo, 0x99FFFFFF.toInt(), 22))
+                    }
+                }
+            }
             close.setOnClickListener { dlg.dismiss() }
             share.setOnClickListener {
                 val e = list.getOrNull(idx) ?: return@setOnClickListener
@@ -2624,11 +2900,14 @@ class MainActivity : ComponentActivity() {
             dlg.setContentView(root)
             viewerOpen = true
             dlg.setOnDismissListener {
+                video.release()
+                viewerRotation(false)
                 viewerOpen = false
                 requested.clear()
                 adapter.notifyDataSetChanged()   // dotáhnout miniatury
             }
             dlg.show()
+            viewerRotation(true)
             dlg.window?.let { w -> keepNavBar(w, root) }
             show()
         }
@@ -2999,14 +3278,9 @@ class MainActivity : ComponentActivity() {
 
     private fun updateUploadBtn() {
         val n = SyncStore.pending.value ?: 0
-        val busy = SyncStore.running.value == true
-        // jen počet k odeslání (☁ n); nic k odeslání nebo bez serveru → skryté
-        uploadBtn.visibility = if (serverReady && n > 0) View.VISIBLE else View.GONE
-        uploadBtn.text = n.toString()
-        Ui.startIcon(uploadBtn, R.drawable.ic_cloud, if (busy) ACCENT else Color.WHITE)
-        uploadBtn.setTextColor(if (busy) ACCENT else Color.WHITE)
-        uploadBtn.alpha = 1f
-        thumbBadge.text = n.toString()
+        // počet k odeslání: v počítadle nahoře (☁ n) a odznak na miniatuře
+        updateCount()
+        thumbBadge.text = if (n > 999) "999+" else n.toString()
         thumbBadge.visibility = if (n > 0 && serverReady) View.VISIBLE else View.GONE
     }
 
@@ -3508,11 +3782,13 @@ class MainActivity : ComponentActivity() {
             val dlg = android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
             val root = android.widget.FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
             val img = ZoomImageView(this)
-            val play = TextView(this).apply {
-                text = "▶"; textSize = 64f; setTextColor(Color.WHITE)
-                gravity = Gravity.CENTER
+            // video se přehrává přímo v náhledu; vodorovný švih = další položka
+            val video = VideoPane(this, prefs)
+            val vwrap = SwipeFrame(this).apply {
+                addView(video, android.widget.FrameLayout.LayoutParams(-1, -1))
                 visibility = View.GONE
             }
+            val strip = FilmStrip(this)
             val title = TextView(this).apply {
                 setTextColor(Color.WHITE); textSize = 14f
                 setBackgroundResource(R.drawable.top_shade)
@@ -3535,11 +3811,9 @@ class MainActivity : ComponentActivity() {
                 val it = items.getOrNull(idx) ?: return@setOnClickListener
                 shareMedia(listOf(it.uri to it.isVideo))
             }
-            val bottom = LinearLayout(this).apply {
+            val buttons = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                setBackgroundResource(R.drawable.bottom_shade)
-                // rezerva dole, kdyby se systémová lišta na chvíli ukázala
-                setPadding(dp(8), dp(24), dp(8), dp(56))
+                setPadding(dp(8), dp(4), dp(8), 0)
                 addView(vShare)
                 addView(vDel)
                 addView(vMove)
@@ -3549,8 +3823,17 @@ class MainActivity : ComponentActivity() {
                 }
                 addView(vClose)
             }
+            // zápatí: pás miniatur a pod ním tlačítka
+            val bottom = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundResource(R.drawable.bottom_shade)
+                // rezerva dole, kdyby se systémová lišta na chvíli ukázala
+                setPadding(0, dp(24), 0, dp(56))
+                addView(strip, LinearLayout.LayoutParams(-1, -2))
+                addView(buttons, LinearLayout.LayoutParams(-1, -2))
+            }
             root.addView(img, android.widget.FrameLayout.LayoutParams(-1, -1))
-            root.addView(play, android.widget.FrameLayout.LayoutParams(-1, -1))
+            root.addView(vwrap, android.widget.FrameLayout.LayoutParams(-1, -1))
             root.addView(title, android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
             val vSkipTag = TextView(this).apply {
                 text = "NEODESÍLAT"; textSize = 14f
@@ -3602,7 +3885,17 @@ class MainActivity : ComponentActivity() {
                 // přepínač: bílé „Odeslat“ = půjde na server, žluté „Neodesílat“ = zůstane jen v telefonu
                 // žlutá = označeno Neodesílat
                 Ui.barButton(vSkip, R.drawable.ic_cloud_off, "Neodesílat", if (it.skipped) ACCENT else Color.WHITE)
-                play.visibility = if (it.isVideo) View.VISIBLE else View.GONE
+                // video: přehrávač (čeká na ▶), jinak zastavit
+                if (it.isVideo) {
+                    vwrap.visibility = View.VISIBLE
+                    video.setVideo(it.uri, autoplay = false)
+                } else {
+                    video.stop()
+                    vwrap.visibility = View.GONE
+                }
+                // pás miniatur
+                if (strip.count != items.size) strip.setCount(items.size) { i -> items.getOrNull(i)?.isVideo == true }
+                strip.select(idx)
                 val ready = full.get(key)
                 if (ready != null) {
                     img.setImageBitmap(ready)                 // předem načtené – hned ostré
@@ -3629,15 +3922,41 @@ class MainActivity : ComponentActivity() {
                 bottom.visibility = v
                 title.visibility = v
             }
-            play.setOnClickListener {
-                val it = items.getOrNull(idx) ?: return@setOnClickListener
-                try {
-                    startActivity(
-                        Intent(Intent.ACTION_VIEW).setDataAndType(it.uri, "video/*")
-                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    )
-                } catch (e: Exception) {
-                    Toast.makeText(this, "Video nejde přehrát: ${e.message}", Toast.LENGTH_SHORT).show()
+            vwrap.onSwipe = img.onSwipe
+            vwrap.canSwipe = img.canSwipe
+            // ovládání videa nad zápatím (posuvník nepřekrývají tlačítka)
+            bottom.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                val pad = if (v.visibility == View.VISIBLE) v.height else 0
+                if (vwrap.paddingBottom != pad) vwrap.setPadding(0, 0, 0, pad)
+            }
+            video.onError = { msg ->
+                val it = items.getOrNull(idx)
+                if (it != null) AlertDialog.Builder(this)
+                    .setTitle("Video nejde přehrát")
+                    .setMessage(msg)
+                    .setPositiveButton("Otevřít v…") { _, _ ->
+                        runCatching {
+                            startActivity(Intent.createChooser(
+                                Intent(Intent.ACTION_VIEW).setDataAndType(it.uri, "video/*")
+                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Otevřít v…"))
+                        }
+                    }
+                    .setNegativeButton("Zavřít", null)
+                    .show()
+            }
+            strip.onPick = { i ->
+                if (i in items.indices) { idx = i; curKey = items[i].uri.toString(); show() }
+            }
+            strip.bind = { i, iv ->
+                val it = items.getOrNull(i)
+                if (it != null) {
+                    val k = it.uri.toString()
+                    val c = thumbs.get(k)
+                    if (c != null) iv.setImageBitmap(c)
+                    else thumbExecutor.execute {
+                        val b = runCatching { MediaLoader.loadThumb(this, it.uri, it.isVideo, thumbPx) }.getOrNull()
+                        runOnUiThread { if (b != null) { thumbs.put(k, b); iv.setImageBitmap(b) } }
+                    }
                 }
             }
             vDel.setOnClickListener {
@@ -3668,8 +3987,14 @@ class MainActivity : ComponentActivity() {
 
             dlg.setContentView(root)
             viewerRefresh = { if (dlg.isShowing) show() }
-            dlg.setOnDismissListener { viewerRefresh = null; onClose?.invoke() }
+            dlg.setOnDismissListener {
+                viewerRefresh = null
+                video.release()
+                viewerRotation(false)
+                onClose?.invoke()
+            }
             dlg.show()
+            viewerRotation(true)
             // jako hlavní obrazovka: navigační lišta vidět, stavový řádek skrytý
             dlg.window?.let { w -> keepNavBar(w, root) }
             show()
@@ -4050,6 +4375,9 @@ class MainActivity : ComponentActivity() {
         }
         var t = "$shots $photoWord"
         if (videos > 0) t += " · $videos $videoWord"
+        // ☁ n = k odeslání (jen když je nastavený server a něco čeká)
+        val toSend = SyncStore.pending.value ?: 0
+        if (serverReady && toSend > 0) t += " · ☁ $toSend"
         if (p > 0) t += " · ukládám $p"
         countText.text = t
     }
@@ -4158,6 +4486,8 @@ class MainActivity : ComponentActivity() {
             if (on) Toast.makeText(this, "Neodeslané fotky se odešlou samy, když bude telefon na nabíječce a na Wi-Fi.", Toast.LENGTH_LONG).show()
         }
         gpsSwitchRow(list)
+        // videa ze serveru: ve výchozím stavu jen přes Wi-Fi (šetří data)
+        switchRow(R.drawable.ic_video, "Přehrávat videa ze serveru i přes mobilní data", KEY_REMOTE_VIDEO_DATA) { }
         row(R.drawable.ic_move, "Přenést nastavení", { "Do souboru a z něj – pro druhý telefon (bez hesel)" }) { showTransferSettings() }
         list.addView(Ui.section(this, "Aplikace"))
         row(R.drawable.ic_info, "O aplikaci", { "Foto do složky ${versionName()} · aktualizace" }) { showAbout() }
@@ -4349,7 +4679,7 @@ class MainActivity : ComponentActivity() {
         box.addView(Ui.section(this, "Časovač"))
         box.addView(soundTimer)
         box.addView(blinkCb)
-        box.addView(sNote("Svítilna blikne každou sekundu, před vyfocením 3× rychle. Záblesky jsou co nejkratší (30–60 ms podle okolního světla). Časovač se zapíná ikonou nahoře; platí i pro focení dlaní."))
+        box.addView(sNote("Svítilna blikne každou sekundu, před vyfocením 3× rychle. Záblesky jsou co nejkratší (30–60 ms podle okolního světla). Časovač a focení dlaní se zapínají v liště ⠿ dole (tlačítko Časovač)."))
         box.addView(Ui.section(this, "Zoom"))
         box.addView(sLabel("Podržení tlačítka zoomu ve FOTO a PRO (ve VIDEU vždy páčka)"))
         box.addView(leverSp)
@@ -5006,6 +5336,8 @@ class MainActivity : ComponentActivity() {
         const val KEY_MODE = "mode"
         const val KEY_TIMER = "timer"
         const val KEY_PALM = "palmGesture"
+        const val KEY_QUICK_OPEN = "quickBarOpen"
+        const val KEY_REMOTE_VIDEO_DATA = "remoteVideoMobileData"
         const val KEY_ZOOM_LEVER = "zoomLever"
         const val KEY_HINT_COUNT = "galleryHintCount"
         const val KEY_SOUND_SHOT = "soundShot"
