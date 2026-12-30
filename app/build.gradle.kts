@@ -11,8 +11,8 @@ android {
         applicationId = "cz.cermak.fotodoslozky"
         minSdk = 26
         targetSdk = 35
-        versionCode = 67
-        versionName = "1.32"
+        versionCode = 68
+        versionName = "1.33"
         // jen 64bitové ARM procesory (všechny současné Samsungy) – APK výrazně menší
         ndk {
             abiFilters.add("arm64-v8a")
@@ -90,6 +90,9 @@ dependencies {
     implementation("com.github.mwiede:jsch:0.2.20")
     // vložený náhled (EXIF miniatura) do fotek – Apache, pevná verze
     implementation("org.apache.commons:commons-imaging:1.0.0-alpha6")
+    // přehrávání videí v náhledu (standardní přehrávač Googlu)
+    implementation("androidx.media3:media3-exoplayer:1.4.1")
+    implementation("androidx.media3:media3-ui:1.4.1")
     // softwarový portrét: rozpoznání osoby (model je součástí aplikace)
     implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
     // focení gestem (otevřená dlaň)
