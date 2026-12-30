@@ -390,54 +390,66 @@ class MainActivity : ComponentActivity() {
             camera?.cameraControl?.enableTorch(torchOn)
             updateTorchUi()
         }
+        // každá volba zvlášť; ťuknutí otevře rozbalovací nabídku hodnot (aktuální zaškrtnutá)
         flashBtn.setOnClickListener {
-            val next = when (flashMode()) {
-                ImageCapture.FLASH_MODE_OFF -> ImageCapture.FLASH_MODE_AUTO
-                ImageCapture.FLASH_MODE_AUTO -> ImageCapture.FLASH_MODE_ON
-                else -> ImageCapture.FLASH_MODE_OFF
+            pickMenu(flashBtn, listOf("Vypnuto", "Auto", "Zapnuto"),
+                listOf(ImageCapture.FLASH_MODE_OFF, ImageCapture.FLASH_MODE_AUTO, ImageCapture.FLASH_MODE_ON), flashMode()) { v ->
+                prefs.edit().putInt(KEY_FLASH, v).apply()
+                imageCapture?.flashMode = v
+                updateTopBar()
             }
-            prefs.edit().putInt(KEY_FLASH, next).apply()
-            imageCapture?.flashMode = next
-            updateTopBar()
         }
-        // každá volba zvlášť, ťuknutí = další hodnota (jako fotoaparát Samsungu)
         timerBtn.setOnClickListener {
-            val next = when (prefs.getInt(KEY_TIMER, 0)) { 0 -> 2; 2 -> 5; 5 -> 10; else -> 0 }
-            prefs.edit().putInt(KEY_TIMER, next).apply()
-            updateTopBar()
+            pickMenu(timerBtn, listOf("Vypnuto", "2 s", "5 s", "10 s"), listOf(0, 2, 5, 10), prefs.getInt(KEY_TIMER, 0)) { v ->
+                prefs.edit().putInt(KEY_TIMER, v).apply()
+                updateTopBar()
+            }
         }
         palmBtn.setOnClickListener {
-            prefs.edit().putBoolean(KEY_PALM, !prefs.getBoolean(KEY_PALM, false)).apply()
-            updateTopBar()
-            startCamera()   // gesto potřebuje analýzu náhledu
+            pickMenu(palmBtn, listOf("Vypnuto", "Zapnuto (ukaž dlaň)"), listOf(0, 1), if (prefs.getBoolean(KEY_PALM, false)) 1 else 0) { v ->
+                prefs.edit().putBoolean(KEY_PALM, v == 1).apply()
+                updateTopBar()
+                startCamera()   // gesto potřebuje analýzu náhledu
+            }
         }
         ratioBtn.setOnClickListener {
             if (recording != null) return@setOnClickListener
             if (mode == Mode.VIDEO) {
-                // kvalita videa: jen ty, které kamera umí (4K → FHD → HD → SD → 4K)
+                // kvalita videa: jen ty, které kamera umí
                 val sup = supportedVideoQualities().sorted()
-                val cur = prefs.getInt(KEY_VIDEO_Q, 1)
-                val next = sup.firstOrNull { it > cur } ?: sup.first()
-                prefs.edit().putInt(KEY_VIDEO_Q, next).apply()
+                val names = listOf("4K (UHD)", "Full HD 1080p", "HD 720p", "SD 480p")
+                pickMenu(ratioBtn, sup.map { names[it] }, sup, prefs.getInt(KEY_VIDEO_Q, 1)) { v ->
+                    prefs.edit().putInt(KEY_VIDEO_Q, v).apply()
+                    updateTopBar(); startCamera()
+                }
             } else {
-                prefs.edit().putBoolean(KEY_RATIO_169, !is169()).apply()
+                pickMenu(ratioBtn, listOf("4:3", "16:9"), listOf(0, 1), if (is169()) 1 else 0) { v ->
+                    prefs.edit().putBoolean(KEY_RATIO_169, v == 1).apply()
+                    updateTopBar(); startCamera()
+                }
             }
-            updateTopBar()
-            startCamera()
         }
         resBtn.setOnClickListener {
             if (recording != null) return@setOnClickListener
             if (mode == Mode.VIDEO) {
                 val fpsValues = (caps?.fps?.takeIf { it.isNotEmpty() } ?: listOf(30)).sorted()
-                val cur = prefs.getInt(KEY_FPS, 30)
-                val next = fpsValues.firstOrNull { it > cur } ?: fpsValues.first()
-                prefs.edit().putInt(KEY_FPS, next).apply()
+                pickMenu(resBtn, fpsValues.map { "$it fps" }, fpsValues, prefs.getInt(KEY_FPS, 30)) { v ->
+                    prefs.edit().putInt(KEY_FPS, v).apply()
+                    updateTopBar(); startCamera()
+                }
             } else {
-                prefs.edit().putInt(KEY_PHOTO_RES, (prefs.getInt(KEY_PHOTO_RES, 0) + 1) % 3).apply()
+                pickMenu(resBtn, listOf("Maximální", "Střední (~4 MPx)", "Nízké (~2 MPx)"), listOf(0, 1, 2), prefs.getInt(KEY_PHOTO_RES, 0)) { v ->
+                    prefs.edit().putInt(KEY_PHOTO_RES, v).apply()
+                    updateTopBar(); startCamera()
+                }
             }
-            updateTopBar()
-            startCamera()
         }
+        // šipka › jen ukazuje, že lišta pokračuje (posun švihnutím)
+        val quickScroll = findViewById<android.widget.HorizontalScrollView>(R.id.quick_scroll)
+        val quickMore = findViewById<View>(R.id.quick_more)
+        val updMore = { quickMore.visibility = if (quickScroll.canScrollHorizontally(1)) View.VISIBLE else View.INVISIBLE }
+        quickScroll.setOnScrollChangeListener { _, _, _, _, _ -> updMore() }
+        quickScroll.viewTreeObserver.addOnGlobalLayoutListener { updMore() }
         hdrBtn.setOnClickListener {
             prefs.edit().putBoolean(KEY_HDR, !prefs.getBoolean(KEY_HDR, false)).apply()
             updateTopBar()
@@ -1093,6 +1105,15 @@ class MainActivity : ComponentActivity() {
 
     /** Gesto dlaní jde jen ve FOTO, PRO a PORTRÉT (ne ve VIDEU a v NOCI). */
     private fun palmUsable() = mode == Mode.PHOTO || mode == Mode.PRO || mode == Mode.PORTRAIT
+
+    /** Standardní rozbalovací nabídka s jednou zaškrtnutou hodnotou. */
+    private fun pickMenu(anchor: View, labels: List<String>, values: List<Int>, current: Int, onPick: (Int) -> Unit) {
+        val pm = android.widget.PopupMenu(this, anchor)
+        labels.forEachIndexed { i, l -> pm.menu.add(1, i, i, l).isChecked = values.getOrNull(i) == current }
+        pm.menu.setGroupCheckable(1, true, true)
+        pm.setOnMenuItemClickListener { item -> values.getOrNull(item.itemId)?.let(onPick); true }
+        pm.show()
+    }
 
     /** Kvalita videa, kterou kamera umí (při chybě všechny – CameraX stejně zvolí nejbližší nižší). */
     private fun supportedVideoQualities(): Set<Int> {
