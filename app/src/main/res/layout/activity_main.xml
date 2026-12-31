@@ -66,60 +66,77 @@
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
-            <TextView
-                android:id="@+id/folder"
-                android:layout_width="wrap_content"
-                android:layout_height="36dp"
-                android:maxWidth="170dp"
-                android:background="@drawable/pill"
-                android:clickable="true"
-                android:drawablePadding="7dp"
-                android:ellipsize="end"
-                android:focusable="true"
-                android:gravity="center_vertical"
-                android:paddingStart="12dp"
-                android:paddingEnd="14dp"
-                android:singleLine="true"
-                android:textColor="#FFFFFF"
-                android:textSize="15sp" />
-
-            <TextView
-                android:id="@+id/count"
+            <!-- složka a pod ní počet; ťuknutí = výběr podsložky -->
+            <LinearLayout
+                android:id="@+id/folder_box"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:gravity="center"
+                android:clickable="true"
+                android:focusable="true"
+                android:minHeight="44dp"
+                android:gravity="center_vertical"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/folder"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:drawablePadding="8dp"
+                    android:ellipsize="end"
+                    android:gravity="center_vertical"
+                    android:shadowColor="#AA000000"
+                    android:shadowRadius="6"
+                    android:singleLine="true"
+                    android:textColor="#FFFFFF"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/count"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="26dp"
+                    android:ellipsize="end"
+                    android:shadowColor="#AA000000"
+                    android:shadowRadius="6"
+                    android:singleLine="true"
+                    android:textColor="#CCFFFFFF"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <!-- zapnuté volby (blesk, časovač, gesto…), aby byly vidět i při zavřené liště -->
+            <TextView
+                android:id="@+id/quick_active"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_marginEnd="4dp"
+                android:shadowColor="#AA000000"
+                android:shadowRadius="6"
                 android:singleLine="true"
-                android:textColor="#B3FFFFFF"
-                android:textSize="12sp" />
-        </LinearLayout>
+                android:textColor="#FFD54F"
+                android:textSize="13sp"
+                android:textStyle="bold" />
 
-        <!-- jen dvě nízká tlačítka: Galerie | Nastavení (ostatní volby jsou v liště ⠿ dole) -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:orientation="horizontal">
-
-            <!-- ikona hned u textu, obojí uprostřed poloviny; ťuknutí kamkoli do poloviny -->
             <FrameLayout
                 android:id="@+id/photos_box"
-                style="@style/HalfButton"
-                android:layout_marginEnd="5dp">
+                style="@style/HeaderIcon"
+                android:contentDescription="Galerie">
 
                 <TextView
                     android:id="@+id/photos"
-                    style="@style/HalfButtonText" />
+                    style="@style/HeaderIconImage" />
             </FrameLayout>
 
             <FrameLayout
                 android:id="@+id/settings_box"
-                style="@style/HalfButton"
-                android:layout_marginStart="5dp">
+                style="@style/HeaderIcon"
+                android:contentDescription="Nastavení">
 
                 <TextView
                     android:id="@+id/settings"
-                    style="@style/HalfButtonText" />
+                    style="@style/HeaderIconImage" />
             </FrameLayout>
         </LinearLayout>
 
@@ -201,7 +218,24 @@
         android:paddingStart="16dp"
         android:paddingTop="24dp"
         android:paddingEnd="16dp"
-        android:paddingBottom="28dp">
+        android:paddingBottom="8dp">
+
+        <!-- hláška: po 3 s zmizí, chyby zůstanou (ťuknutím se zavře) -->
+        <TextView
+            android:id="@+id/last"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginBottom="12dp"
+            android:background="@drawable/dark_pill"
+            android:gravity="center"
+            android:paddingStart="16dp"
+            android:paddingTop="7dp"
+            android:paddingEnd="16dp"
+            android:paddingBottom="7dp"
+            android:textColor="#FFFFFF"
+            android:textSize="14sp"
+            android:visibility="gone" />
 
         <!-- režim PRO: ISO, čas, ostření, vyvážení bílé -->
         <LinearLayout
@@ -278,14 +312,12 @@
             android:id="@+id/quick_bar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="12dp"
-            android:background="@drawable/pill"
+            android:layout_marginBottom="14dp"
+            android:background="@drawable/dark_pill"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingStart="4dp"
-            android:paddingTop="8dp"
-            android:paddingEnd="4dp"
-            android:paddingBottom="6dp"
+            android:paddingStart="6dp"
+            android:paddingEnd="8dp"
             android:visibility="gone">
 
             <HorizontalScrollView
@@ -348,57 +380,53 @@
 
             <TextView
                 android:id="@+id/quick_close"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:background="@drawable/zoom_on"
                 android:clickable="true"
                 android:contentDescription="Zavřít volby"
                 android:focusable="true"
                 android:gravity="center"
                 android:text="✕"
                 android:textColor="#FFFFFF"
-                android:textSize="18sp" />
+                android:textSize="14sp" />
         </LinearLayout>
 
         <!-- zoom: tlačítka, po podržení posuvník -->
         <FrameLayout
+            android:id="@+id/zoom_box"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="12dp">
+            android:layout_height="44dp"
+            android:layout_marginBottom="14dp">
 
             <LinearLayout
                 android:id="@+id/zoom_row"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center"
-                android:paddingStart="56dp"
-                android:paddingEnd="56dp"
-                android:orientation="horizontal" />
-
-            <!-- ⠿ další volby (blesk, časovač, poměr a kvalita, svítilna, HDR); vedle jsou vidět aktivní volby -->
-            <TextView
-                android:id="@+id/quick_toggle"
-                android:maxWidth="130dp"
-                android:ellipsize="end"
                 android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:background="@drawable/dark_pill"
+                android:gravity="center"
+                android:orientation="horizontal"
+                android:padding="3dp" />
+
+            <!-- ⠿ otevře lištu voleb (blesk, časovač, gesto, poměr, rozlišení, svítilna, HDR) -->
+            <ImageView
+                android:id="@+id/quick_toggle"
+                android:layout_width="40dp"
                 android:layout_height="40dp"
                 android:layout_gravity="end|center_vertical"
-                android:background="@drawable/pill"
+                android:background="@drawable/dark_circle"
                 android:clickable="true"
                 android:contentDescription="Další volby"
-                android:drawablePadding="4dp"
                 android:focusable="true"
-                android:gravity="center_vertical"
-                android:paddingStart="10dp"
-                android:paddingEnd="10dp"
-                android:singleLine="true"
-                android:textColor="#FFD54F"
-                android:textSize="12sp" />
+                android:padding="9dp"
+                android:src="@drawable/ic_more" />
 
             <LinearLayout
                 android:id="@+id/zoom_slider_row"
                 android:layout_width="match_parent"
                 android:layout_height="44dp"
-                android:background="@drawable/pill"
+                android:background="@drawable/dark_pill"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
                 android:paddingStart="16dp"
@@ -421,32 +449,6 @@
                     android:max="1000" />
             </LinearLayout>
         </FrameLayout>
-
-        <TextView
-            android:id="@+id/last"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="10dp"
-            android:gravity="center"
-            android:textColor="#E6FFFFFF"
-            android:textSize="14sp" />
-
-        <!-- režimy: PRO · NOC · FOTO · PORTRÉT · VIDEO (vyplní se podle možností telefonu) -->
-        <HorizontalScrollView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="14dp"
-            android:fillViewport="true"
-            android:scrollbars="none">
-
-            <LinearLayout
-                android:id="@+id/mode_row"
-                android:layout_width="wrap_content"
-                android:layout_height="40dp"
-                android:layout_gravity="center_horizontal"
-                android:gravity="center"
-                android:orientation="horizontal" />
-        </HorizontalScrollView>
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -497,8 +499,8 @@
 
             <View
                 android:id="@+id/shutter"
-                android:layout_width="88dp"
-                android:layout_height="88dp"
+                android:layout_width="76dp"
+                android:layout_height="76dp"
                 android:layout_marginStart="24dp"
                 android:layout_marginEnd="24dp"
                 android:background="@drawable/shutter"
@@ -533,5 +535,22 @@
                     android:visibility="gone" />
             </FrameLayout>
         </LinearLayout>
+
+        <!-- režimy: PRO · NOC · FOTO · PORTRÉT · VIDEO (vyplní se podle možností telefonu) -->
+        <HorizontalScrollView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:fillViewport="true"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:id="@+id/mode_row"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_gravity="center_horizontal"
+                android:gravity="center"
+                android:orientation="horizontal" />
+        </HorizontalScrollView>
     </LinearLayout>
 </FrameLayout>
