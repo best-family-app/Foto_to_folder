@@ -12,6 +12,7 @@ Android aplikace: živý náhled kamery, každé klepnutí na spoušť (nebo tla
 - **Poměr stran** 4:3 / 16:9, **mřížka** třetin, **vodováha**, **přední / zadní** kamera
 - **Odesílání na server** – víc serverových profilů (SMB / FTP / FTPS / SFTP), Nastavení → Servery…; vše se ukládá do složky v telefonu, na server se odesílá jen ručně: ⇪ Odeslat otevře seznam neodeslaných souborů (odeslat / zrušit jednotlivě nebo vše, volitelně jen přes Wi-Fi a smazání po odeslání; při chybě přihlášení se nic neopakuje)
 - **Fotky / K odeslání** – mřížka náhledů neodeslaných fotek a videí (bez serveru všech ve složce), prohlížení přes celou obrazovku se švihnutím a přiblížením, mazání z telefonu, hromadný výběr, odeslání vybraných
+- **Podrobnosti fotky** – švihnutím nahoru: datum, rozměry, údaje snímku, mapa (© přispěvatelé OpenStreetMap), otevření v Google Mapách; úprava názvu, data a polohy bez změny obrazu
 - **Nastavení**: složka, podsložka (i podle data), začátky názvů, rozlišení fotek, kvalita JPEG, kvalita videa (4K / Full HD / HD / SD), zvuk, vibrace
 
 APK sestavuje GitHub Actions (`.github/workflows/build.yml`) a zveřejní ho v Releases jako `latest` → `FotoDoSlozky.apk`.
