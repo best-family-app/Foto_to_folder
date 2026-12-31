@@ -1,1 +1,3 @@
-Lišta ⠿: volby jsou zase rozbalovací (Blesk, Časovač, Gesto, Poměr, Rozlišení; ve videu Kvalita a fps). Šipka › ukazuje, že lišta pokračuje (posun švihnutím).
+Nový vzhled: bílá spoušť, zoom stále po ruce, režimy dole, Galerie a Nastavení jako ikony nahoře. Lišta ⠿ má ikony (popis po podržení).
+Podrobnosti fotky: švihni nahoru – údaje, mapa, otevření v Google Mapách a úprava názvu, data a polohy.
+Hlášky po 3 s zmizí, chyby zůstanou.
