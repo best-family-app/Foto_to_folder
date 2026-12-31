@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- tmavá zaoblená plocha: zoom, lišta voleb, hlášky -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#E62C2C2C" />
+    <corners android:radius="24dp" />
+</shape>

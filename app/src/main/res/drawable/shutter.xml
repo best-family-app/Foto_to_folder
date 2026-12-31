@@ -1,15 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- spoušť: plný bílý kruh, při stisku ztmavne -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_pressed="true">
         <shape android:shape="oval">
-            <solid android:color="#FFFFFFFF" />
-            <stroke android:width="6dp" android:color="#FFFFFFFF" />
+            <solid android:color="#FFBDBDBD" />
         </shape>
     </item>
     <item>
         <shape android:shape="oval">
-            <solid android:color="#40FFFFFF" />
-            <stroke android:width="6dp" android:color="#FFFFFFFF" />
+            <solid android:color="#FFFFFFFF" />
         </shape>
     </item>
 </selector>
