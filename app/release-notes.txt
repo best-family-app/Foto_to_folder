@@ -1,3 +1,2 @@
-Nový vzhled: bílá spoušť, zoom stále po ruce, režimy dole, Galerie a Nastavení jako ikony nahoře. Lišta ⠿ má ikony (popis po podržení).
-Podrobnosti fotky: švihni nahoru – údaje, mapa, otevření v Google Mapách a úprava názvu, data a polohy.
-Hlášky po 3 s zmizí, chyby zůstanou.
+Zoom: podržením se u fotek otevře pravítko – doleva přiblíží, doprava oddálí. Ťuknutí na vybraný zoom ukáže 5× a 10×. U videa zůstává páčka, její střed je vždy uprostřed.
+Poloha ve fotkách: po povolení „Fotky a videa“ se ukáže v podrobnostech a přenese se i na server.
