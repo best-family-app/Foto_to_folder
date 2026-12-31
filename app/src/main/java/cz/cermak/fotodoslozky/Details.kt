@@ -64,10 +64,13 @@ class MediaInfo(
     val shot: List<String>,
     val durationMs: Long,
     val lat: Double?,
-    val lon: Double?
+    val lon: Double?,
+    /** Čteno z originálu; jinak mohl systém polohu skrýt a úprava by ji smazala. */
+    val original: Boolean
 ) {
-    /** Datum a poloha jdou měnit jen v JPEG (u videa a jiných formátů jen název). */
-    val exifEditable get() = !isVideo && name.substringAfterLast('.', "").lowercase() in setOf("jpg", "jpeg")
+    /** Datum a poloha jdou měnit jen v JPEG načteném z originálu (jinak jen název). */
+    val exifEditable get() = original && jpeg
+    val jpeg get() = !isVideo && name.substringAfterLast('.', "").lowercase() in setOf("jpg", "jpeg")
 }
 
 /** Požadovaná změna; null = beze změny. */
@@ -86,7 +89,8 @@ object MediaDetails {
     private fun loadPhoto(ctx: Context, uri: Uri, name: String, folder: String, size: Long, modified: Long): MediaInfo {
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         runCatching { ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o) } }
-        val ex = runCatching { ctx.contentResolver.openInputStream(uri)?.use { ExifInterface(it) } }.getOrNull()
+        val orig = runCatching { Originals.openOriginal(ctx, uri)?.use { ExifInterface(it) } }.getOrNull()
+        val ex = orig ?: runCatching { Originals.open(ctx, uri)?.use { ExifInterface(it) } }.getOrNull()
         val turned = ex?.getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) in 5..8
         val shot = mutableListOf<String>()
         if (ex != null) {
@@ -103,7 +107,7 @@ object MediaDetails {
             uri, name, folder, size, false,
             ex?.let { readDate(it) } ?: modified,
             if (turned) o.outHeight else o.outWidth, if (turned) o.outWidth else o.outHeight,
-            ex?.getAttribute(ExifInterface.TAG_MODEL)?.trim().orEmpty(), shot, 0L, gps?.first, gps?.second
+            ex?.getAttribute(ExifInterface.TAG_MODEL)?.trim().orEmpty(), shot, 0L, gps?.first, gps?.second, orig != null
         )
     }
 
@@ -112,7 +116,7 @@ object MediaDetails {
         var w = 0; var h = 0; var dur = 0L
         var lat: Double? = null; var lon: Double? = null
         try {
-            mmr.setDataSource(ctx, uri)
+            Originals.candidates(ctx, uri).firstOrNull { u -> runCatching { mmr.setDataSource(ctx, u) }.isSuccess }
             fun num(k: Int) = mmr.extractMetadata(k)?.toLongOrNull() ?: 0L
             w = num(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH).toInt()
             h = num(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT).toInt()
@@ -130,7 +134,7 @@ object MediaDetails {
             runCatching { mmr.release() }
         }
         if (lat == 0.0 && lon == 0.0) { lat = null; lon = null }
-        return MediaInfo(uri, name, folder, size, true, modified, w, h, "", emptyList(), dur, lat, lon)
+        return MediaInfo(uri, name, folder, size, true, modified, w, h, "", emptyList(), dur, lat, lon, Originals.allowed(ctx))
     }
 
     private fun readDate(ex: ExifInterface): Long? {
@@ -170,7 +174,8 @@ object MediaDetails {
     }
 
     private fun readAll(ctx: Context, uri: Uri): ByteArray =
-        (ctx.contentResolver.openInputStream(uri) ?: throw IllegalStateException("soubor nelze otevřít")).use { it.readBytes() }
+        // jen originál: z kopie se skrytou polohou by se poloha při zápisu ztratila
+        (Originals.openOriginal(ctx, uri) ?: throw IllegalStateException("systém nevydal originál, fotka zůstala beze změny")).use { it.readBytes() }
 
     private fun writeExif(ctx: Context, uri: Uri, ch: MediaChange) {
         val orig = readAll(ctx, uri)
@@ -355,6 +360,8 @@ object MapThumb {
 class DetailsPanel(private val act: Activity) : ScrollView(act) {
     var onClose: (() -> Unit)? = null
     var onEdit: ((MediaInfo) -> Unit)? = null
+    /** Požádat o povolení číst polohu ve fotkách. */
+    var onAllow: (() -> Unit)? = null
 
     private val io = Executors.newSingleThreadExecutor()
     private val col = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
@@ -446,7 +453,17 @@ class DetailsPanel(private val act: Activity) : ScrollView(act) {
         col.addView(text(a.joinToString("   |   "), 14f, Ui.TEXT2, top = if (i.model.isEmpty()) 18 else 4))
         if (i.shot.isNotEmpty()) col.addView(text(i.shot.joinToString("   |   "), 14f, Ui.TEXT2, top = 4))
         if (i.lat != null && i.lon != null) addMap(i.lat, i.lon, thumb, t)
-        else col.addView(text("Bez polohy", 14f, Ui.TEXT2, top = 18))
+        else if (i.original) col.addView(text("Bez polohy", 14f, Ui.TEXT2, top = 18))
+        else if (Originals.allowed(act)) col.addView(text("Polohu se nepodařilo načíst.", 14f, Ui.TEXT2, top = 18))
+        else {
+            col.addView(text("Polohu ve fotkách skrývá systém. Bez povolení se neukáže a nepřenese se ani na server.", 14f, Ui.TEXT2, top = 18))
+            col.addView(TextView(act).apply {
+                text = "Povolit"; textSize = 16f; setTextColor(Ui.ACCENT)
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setPadding(0, dp(10), dp(20), dp(10))
+                setOnClickListener { onAllow?.invoke() }
+            })
+        }
     }
 
     private fun addMap(lat: Double, lon: Double, thumb: Bitmap?, t: Int) {
@@ -529,7 +546,7 @@ object DetailsEditor {
                 text = "V Google Mapách podrž prst na místě a zkopíruj souřadnice."
                 textSize = 12f; setTextColor(Ui.TEXT2)
             })
-        } else box.addView(label("U tohoto souboru jde změnit jen název."))
+        } else box.addView(label(if (i.jpeg) "Datum a polohu jde měnit až po povolení polohy ve fotkách." else "U tohoto souboru jde změnit jen název."))
 
         val dlg = AlertDialog.Builder(act).setTitle("Upravit").setView(ScrollView(act).apply { addView(box) })
             .setPositiveButton("Uložit", null).setNegativeButton("Zrušit", null).create()

@@ -209,9 +209,20 @@ class MainActivity : ComponentActivity() {
     private var torchOn = false
     private var rotation = Surface.ROTATION_0
     private var zoomStops: List<Float> = emptyList()
+    /** Vyšší předvolby (5×, 10×): v pravítku a po ťuknutí na vybraný zoom. */
+    private var zoomExtraStops: List<Float> = emptyList()
+    private lateinit var zoomExtra: LinearLayout
+    private lateinit var ruler: ZoomRuler
+    private lateinit var rulerBox: View
+    private lateinit var rulerClose: View
+    private lateinit var rulerValue: TextView
+    private lateinit var rulerPresets: LinearLayout
+    private lateinit var modeScroll: View
     /** Páčka zoomu: aktivní, poloha prstu od středu, aktuální hodnota. */
     private var leverActive = false
     private var leverDx = 0f
+    /** Prst už je u středu nebo vyrazil směrem ven – teprve pak páčka zoomuje. */
+    private var leverArmed = false
     private var leverZoom = 1f
     private var leverLastTick = 0L
     private var leverAtEnd = false
@@ -261,6 +272,43 @@ class MainActivity : ComponentActivity() {
         val ok = res.values.any { it }
         onLocationResult?.invoke(ok)
         onLocationResult = null
+    }
+
+    private var onMediaPerm: (() -> Unit)? = null
+    private val askMediaPerm = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
+        val cb = onMediaPerm
+        onMediaPerm = null
+        if (Originals.allowed(this)) cb?.invoke()
+        else AlertDialog.Builder(this)
+            .setTitle("Poloha zůstává skrytá")
+            .setMessage("Povolit ji můžeš v nastavení telefonu: Oprávnění → Fotky a videa → Povolit vždy vše.")
+            .setPositiveButton("Otevřít nastavení") { _, _ ->
+                runCatching {
+                    startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                }
+            }
+            .setNegativeButton("Teď ne", null)
+            .show()
+    }
+
+    /** Povolení číst polohu uloženou ve fotkách (podrobnosti, odesílání na server). */
+    private fun requestMediaPerm(done: () -> Unit) {
+        if (Originals.allowed(this)) { done(); return }
+        onMediaPerm = done
+        askMediaPerm.launch(Originals.permissions())
+    }
+
+    /** Jednou se zeptat, když se poloha do fotek ukládá – jinak by se na server neodeslala. */
+    private fun offerMediaPerm() {
+        if (!prefs.getBoolean(KEY_GPS, false) || Originals.allowed(this) || prefs.getBoolean(KEY_MEDIA_ASKED, false)) return
+        if (openDialogs > 0 || recording != null || isFinishing) return
+        prefs.edit().putBoolean(KEY_MEDIA_ASKED, true).apply()
+        AlertDialog.Builder(this)
+            .setTitle("Poloha ve fotkách")
+            .setMessage("Android polohu uloženou ve fotkách před aplikací skrývá. Aby se ukázala v podrobnostech a odeslala se s fotkou i na server, povol přístup k fotkám a videím (Povolit vše).")
+            .setPositiveButton("Pokračovat") { _, _ -> requestMediaPerm {} }
+            .setNegativeButton("Teď ne", null)
+            .show()
     }
 
     private val exportSettings = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
@@ -370,6 +418,23 @@ class MainActivity : ComponentActivity() {
         modeRow = findViewById(R.id.mode_row)
         zoomRow = findViewById(R.id.zoom_row)
         zoomSliderRow = findViewById(R.id.zoom_slider_row)
+        zoomExtra = findViewById(R.id.zoom_extra)
+        ruler = findViewById(R.id.ruler)
+        rulerBox = findViewById(R.id.ruler_box)
+        rulerClose = findViewById(R.id.ruler_close)
+        rulerValue = findViewById(R.id.ruler_value)
+        rulerPresets = findViewById(R.id.ruler_presets)
+        modeScroll = findViewById(R.id.mode_scroll)
+        rulerClose.setOnClickListener { hideRuler() }
+        ruler.onZoom = { v ->
+            zoomAnimator?.cancel()
+            camera?.cameraControl?.setZoomRatio(v)
+            updateRulerUi(v)
+        }
+        ruler.onTouch = { down ->
+            ui.removeCallbacks(closeRuler)
+            if (!down) ui.postDelayed(closeRuler, 4000)
+        }
         zoomSlider = findViewById(R.id.zoom_slider)
         zoomSliderText = findViewById(R.id.zoom_slider_text)
         exposureRow = findViewById(R.id.exposure_row)
@@ -479,6 +544,7 @@ class MainActivity : ComponentActivity() {
         cleanupAfterUpdate()
         handleLastUploadIntent(intent)
         ui.postDelayed({ offerCrashReport() }, 800)
+        ui.postDelayed({ offerMediaPerm() }, 2500)
 
         exposureBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar, progress: Int, fromUser: Boolean) {
@@ -492,17 +558,6 @@ class MainActivity : ComponentActivity() {
             }
             override fun onStartTrackingTouch(sb: SeekBar) { ui.removeCallbacks(hideExposure) }
             override fun onStopTrackingTouch(sb: SeekBar) { ui.postDelayed(hideExposure, 4000) }
-        })
-
-        zoomSlider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(sb: SeekBar, progress: Int, fromUser: Boolean) {
-                if (!fromUser) return
-                zoomAnimator?.cancel()
-                camera?.cameraControl?.setZoomRatio(sliderToZoom(progress))
-                ui.removeCallbacks(hideZoomSlider)
-            }
-            override fun onStartTrackingTouch(sb: SeekBar) { ui.removeCallbacks(hideZoomSlider) }
-            override fun onStopTrackingTouch(sb: SeekBar) { ui.postDelayed(hideZoomSlider, 3000) }
         })
 
         proBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -1356,18 +1411,25 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Páčka zoomu se používá (VIDEO vždy, FOTO/PRO podle nastavení). */
-    private fun useLever() = boundVideo() || prefs.getBoolean(KEY_ZOOM_LEVER, true)
+    private fun useLever() = boundVideo() || prefs.getInt(KEY_ZOOM_HOLD, 0) == 1
 
     private fun buildZoomButtons() {
         zoomRow.removeAllViews()
+        ui.removeCallbacks(hideExtra)
+        zoomExtra.visibility = View.GONE
+        quickToggle.visibility = View.VISIBLE
         val zs = camera?.cameraInfo?.zoomState?.value ?: return
         val stops = mutableListOf<Float>()
         if (zs.minZoomRatio < 0.95f) stops += zs.minZoomRatio
         stops += 1f
         listOf(2f, 3f, 5f, 10f).filter { it <= zs.maxZoomRatio + 0.01f }.forEach { stops += it }
+        zoomExtraStops = stops.filter { it > 3.01f }
+        stops.removeAll { it > 3.01f }
         zoomStops = stops
-        // předvolby pořád vidět v jedné pilulce (6 tlačítek se musí vejít vedle ⠿)
-        val size = dp(if (stops.size > 5) 35 else 38)
+        hideRuler()
+        buildZoomExtra()
+        // předvolby pořád vidět v jedné pilulce
+        val size = dp(38)
         for (s in stops) {
             val tv = TextView(this).apply {
                 gravity = Gravity.CENTER
@@ -1383,7 +1445,11 @@ class MainActivity : ComponentActivity() {
         updateZoomUi(zs.zoomRatio)
     }
 
-    /** Ťuknutí = daný zoom, podržení promění řadu v páčku (střed pod prstem = zoom stojí) nebo posuvník. */
+    /**
+     * Ťuknutí = daný zoom (na vybraný = další předvolby), podržení promění řadu v pravítko, u videa v páčku.
+     * Páčka má střed vždy uprostřed displeje, i když se drží tlačítko vlevo (1×) nebo vpravo:
+     * zoom stojí, dokud prst nedojede ke středu nebo nevyrazí od místa podržení směrem ven.
+     */
     @android.annotation.SuppressLint("ClickableViewAccessibility")
     private fun attachZoomButtonTouch(v: View, stop: Float) {
         var downX = 0f
@@ -1391,7 +1457,7 @@ class MainActivity : ComponentActivity() {
         val longPress = Runnable {
             longFired = true
             v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-            if (useLever()) startLever() else showZoomSlider()
+            if (useLever()) startLever(downX) else startRuler(downX)
         }
         v.setOnTouchListener { _, e ->
             when (e.actionMasked) {
@@ -1401,16 +1467,19 @@ class MainActivity : ComponentActivity() {
                     ui.postDelayed(longPress, 350)
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (leverActive) leverDx = e.rawX - downX
+                    if (leverActive) moveLever(e.rawX, downX)
+                    else if (ruler.dragging) ruler.drag(e.rawX)
                 }
                 MotionEvent.ACTION_UP -> {
                     ui.removeCallbacks(longPress)
                     if (leverActive) stopLever()
-                    else if (!longFired) zoomTo(stop)
+                    else if (ruler.dragging) releaseRuler()
+                    else if (!longFired) tapZoom(stop)
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     ui.removeCallbacks(longPress)
                     if (leverActive) stopLever()
+                    else if (ruler.dragging) releaseRuler()
                 }
             }
             true
@@ -1430,7 +1499,7 @@ class MainActivity : ComponentActivity() {
             val dead = dp(24).toFloat()
             val full = dp(150).toFloat()
             val ad = abs(leverDx)
-            val norm = ((ad - dead) / (full - dead)).coerceIn(0f, 1f)
+            val norm = if (leverArmed) ((ad - dead) / (full - dead)).coerceIn(0f, 1f) else 0f
             // ukazatel páčky: střed = stojí
             zoomSlider.progress = (500 + (leverDx / full).coerceIn(-1f, 1f) * 500).toInt()
             if (norm > 0f) {
@@ -1451,17 +1520,30 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun startLever() {
+    /** Poloha prstu od středu displeje. */
+    private fun moveLever(x: Float, downX: Float) {
+        val loc = IntArray(2)
+        zoomBox.getLocationOnScreen(loc)
+        leverDx = x - (loc[0] + zoomBox.width / 2f)
+        if (!leverArmed) {
+            val start = downX - (loc[0] + zoomBox.width / 2f)
+            val outward = if (start < 0) downX - x else x - downX
+            // blízko středu, přejetí přes něj (rychlý pohyb), nebo pohyb ven
+            leverArmed = abs(leverDx) < dp(24) || leverDx * start < 0f || outward > dp(10)
+        }
+    }
+
+    private fun startLever(downX: Float) {
         val zs = camera?.cameraInfo?.zoomState?.value ?: return
         zoomAnimator?.cancel()
         leverActive = true
-        leverDx = 0f
+        leverArmed = false
+        moveLever(downX, downX)
         leverAtEnd = false
         leverZoom = zs.zoomRatio
         leverLastTick = android.os.SystemClock.uptimeMillis()
         ui.removeCallbacks(hideZoomSlider)
         zoomSliderText.text = fmtZoom(leverZoom)
-        zoomSlider.progress = 500
         zoomSlider.isEnabled = false
         // tlačítko zůstává (průhledné) a dál přijímá pohyb prstu
         zoomRow.alpha = 0f
@@ -1497,38 +1579,112 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun showZoomSlider() {
+    // ---------- pravítko zoomu a další předvolby ----------
+
+    private val hideExtra = Runnable {
+        zoomExtra.visibility = View.GONE
+        quickToggle.visibility = View.VISIBLE
+    }
+
+    private fun buildZoomExtra() {
+        zoomExtra.removeAllViews()
+        for (v in zoomExtraStops) zoomExtra.addView(TextView(this).apply {
+            text = fmtStop(v)
+            gravity = Gravity.CENTER
+            textSize = 12.5f
+            setTextColor(Color.WHITE)
+            setBackgroundResource(R.drawable.dark_circle)
+            contentDescription = "Zoom ${fmtZoom(v)}"
+            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginStart = dp(5) }
+            setOnClickListener { zoomTo(v); ui.removeCallbacks(hideExtra); hideExtra.run() }
+        })
+    }
+
+    /** Ťuknutí na už vybraný zoom ukáže na chvíli 5× a 10× místo ⠿. */
+    private fun tapZoom(stop: Float) {
+        val cur = camera?.cameraInfo?.zoomState?.value?.zoomRatio ?: return
+        if (abs(cur - stop) < 0.05f && zoomExtraStops.isNotEmpty()) {
+            quickToggle.visibility = View.INVISIBLE
+            zoomExtra.visibility = View.VISIBLE
+            ui.removeCallbacks(hideExtra)
+            ui.postDelayed(hideExtra, 2500)
+        } else zoomTo(stop)
+    }
+
+    private val closeRuler = Runnable { hideRuler() }
+
+    private fun startRuler(rawX: Float) {
         val zs = camera?.cameraInfo?.zoomState?.value ?: return
-        zoomSlider.isEnabled = true
-        zoomSlider.progress = zoomToSlider(zs.zoomRatio)
-        zoomSliderText.text = fmtZoom(zs.zoomRatio)
-        zoomRow.visibility = View.INVISIBLE
-        zoomSliderRow.visibility = View.VISIBLE
-        ui.removeCallbacks(hideZoomSlider)
-        ui.postDelayed(hideZoomSlider, 3000)
+        zoomAnimator?.cancel()
+        ui.removeCallbacks(closeRuler)
+        ui.removeCallbacks(hideExtra); hideExtra.run()
+        val all = zoomStops + zoomExtraStops
+        ruler.setRange(zs.minZoomRatio, zs.maxZoomRatio, all)
+        ruler.setValue(zs.zoomRatio)
+        ruler.endSpace = 0
+        rulerPresets.removeAllViews()
+        for (v in all) rulerPresets.addView(TextView(this).apply {
+            text = fmtStop(v)
+            tag = v
+            gravity = Gravity.CENTER
+            textSize = 14f
+            contentDescription = "Zoom ${fmtZoom(v)}"
+            layoutParams = LinearLayout.LayoutParams(0, -1, 1f)
+            setOnClickListener {
+                camera?.cameraControl?.setZoomRatio(v)
+                ruler.setValue(v)
+                updateRulerUi(v)
+                ui.removeCallbacks(closeRuler)
+                ui.postDelayed(closeRuler, 4000)
+            }
+        })
+        rulerClose.visibility = View.GONE
+        // tlačítko zůstává (průhledné) a dál přijímá pohyb prstu
+        zoomRow.alpha = 0f
+        rulerBox.visibility = View.VISIBLE
+        rulerValue.visibility = View.VISIBLE
+        updateRulerUi(zs.zoomRatio)
+        ruler.startDrag(rawX)
     }
 
-    /** Posuvník je logaritmický (stejný pohyb = stejný poměr přiblížení). */
-    private fun sliderToZoom(p: Int): Float {
-        val zs = camera?.cameraInfo?.zoomState?.value ?: return 1f
-        val min = zs.minZoomRatio
-        val max = zs.maxZoomRatio
-        return (min * Math.pow((max / min).toDouble(), p / 1000.0)).toFloat().coerceIn(min, max)
+    /** Puštění po podržení: pravítko zůstane, přibudou předvolby a ✕; samo se zavře po 4 s. */
+    private fun releaseRuler() {
+        ruler.endDrag()
+        ruler.endSpace = dp(36)
+        rulerClose.visibility = View.VISIBLE
+        modeScroll.visibility = View.GONE
+        rulerPresets.visibility = View.VISIBLE
+        ui.removeCallbacks(closeRuler)
+        ui.postDelayed(closeRuler, 4000)
     }
 
-    private fun zoomToSlider(r: Float): Int {
-        val zs = camera?.cameraInfo?.zoomState?.value ?: return 0
-        val min = zs.minZoomRatio
-        val max = zs.maxZoomRatio
-        if (max <= min) return 0
-        return (1000 * Math.log((r / min).toDouble()) / Math.log((max / min).toDouble())).toInt().coerceIn(0, 1000)
+    private fun hideRuler() {
+        ui.removeCallbacks(closeRuler)
+        ruler.endDrag()
+        rulerBox.visibility = View.GONE
+        rulerValue.visibility = View.GONE
+        rulerPresets.visibility = View.GONE
+        modeScroll.visibility = View.VISIBLE
+        if (!leverActive) zoomRow.alpha = 1f
+        camera?.cameraInfo?.zoomState?.value?.let { updateZoomUi(it.zoomRatio) }
+    }
+
+    private fun updateRulerUi(v: Float) {
+        rulerValue.text = String.format(Locale("cs", "CZ"), "%.1f×", v)
+        for (i in 0 until rulerPresets.childCount) {
+            val tv = rulerPresets.getChildAt(i) as TextView
+            val on = abs((tv.tag as Float) - v) < 0.05f
+            tv.setTextColor(if (on) ACCENT else Color.WHITE)
+            if (on) tv.setBackgroundResource(R.drawable.dark_pill) else tv.background = null
+        }
     }
 
     private fun updateZoomUi(ratio: Float) {
         if (leverActive) return
-        if (zoomSliderRow.visibility == View.VISIBLE) {
-            zoomSliderText.text = fmtZoom(ratio)
-            if (!zoomSlider.isPressed) zoomSlider.progress = zoomToSlider(ratio)
+        // roztažení prstů při otevřeném pravítku
+        if (rulerBox.visibility == View.VISIBLE && !ruler.dragging) {
+            ruler.setValue(ratio)
+            updateRulerUi(ratio)
         }
         if (zoomStops.isEmpty()) return
         var active = 0
@@ -1849,7 +2005,7 @@ class MainActivity : ComponentActivity() {
 
     /** Klíče, které se nepřenáší (složka v telefonu, stav procházení a aktualizací…). */
     private fun transferable(key: String) = key != KEY_TREE && !key.startsWith("browse") &&
-        key !in setOf(KEY_UPD_DL, KEY_UPD_DL_NAME, KEY_HINT_COUNT, KEY_NOTIF_ASKED, KEY_LAST_PRUNE, UploadWorker.LAST_RESULT)
+        key !in setOf(KEY_UPD_DL, KEY_UPD_DL_NAME, KEY_HINT_COUNT, KEY_NOTIF_ASKED, KEY_MEDIA_ASKED, KEY_LAST_PRUNE, UploadWorker.LAST_RESULT)
 
     private fun doExportSettings(uri: Uri) {
         runCatching {
@@ -3231,7 +3387,7 @@ class MainActivity : ComponentActivity() {
                         // úložiště přesun neumí → zkopírovat a původní smazat
                         val mime = contentResolver.getType(cur) ?: if (item.isVideo) "video/mp4" else "image/jpeg"
                         val nf = dest.createFile(mime, name) ?: throw IllegalStateException("kopie selhala")
-                        contentResolver.openInputStream(cur)!!.use { inp ->
+                        Originals.open(this, cur)!!.use { inp ->
                             contentResolver.openOutputStream(nf.uri)!!.use { o -> inp.copyTo(o, 256 * 1024) }
                         }
                         DocumentsContract.deleteDocument(contentResolver, cur)
@@ -3964,6 +4120,7 @@ class MainActivity : ComponentActivity() {
             }
 
             details.onClose = { setDetails(false) }
+            details.onAllow = { requestMediaPerm { details.invalidateInfo(); if (dlg.isShowing) show() } }
             details.onEdit = { info -> DetailsEditor.open(this, info) { ch -> saveDetails(info, ch) } }
             title.setOnClickListener { setDetails(true) }
             root.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
@@ -4737,8 +4894,8 @@ class MainActivity : ComponentActivity() {
         val blinkCb = sCheck("Blikat svítilnou při odpočtu (zadní kamera)", prefs.getBoolean(KEY_TIMER_BLINK, false))
 
         val palmCb = sCheck("Focení dlaní ✋", prefs.getBoolean(KEY_PALM, false))
-        val leverSp = sSpinner(listOf("Páčka (rychlost podle výchylky)", "Posuvník (přesná hodnota)"),
-            if (prefs.getBoolean(KEY_ZOOM_LEVER, true)) 0 else 1)
+        val leverSp = sSpinner(listOf("Pravítko (tažením doleva přiblížit)", "Páčka (rychlost podle výchylky)"),
+            prefs.getInt(KEY_ZOOM_HOLD, 0).coerceIn(0, 1))
         box.addView(Ui.section(this, "Spoušť"))
         box.addView(sLabel("Podržení spouště (FOTO, PRO)"))
         box.addView(hold)
@@ -4766,7 +4923,7 @@ class MainActivity : ComponentActivity() {
                 .putBoolean(KEY_SOUND_TIMER, soundTimer.isChecked)
                 .putBoolean(KEY_TIMER_BLINK, blinkCb.isChecked)
                 .putBoolean(KEY_PALM, palmCb.isChecked)
-                .putBoolean(KEY_ZOOM_LEVER, leverSp.selectedItemPosition == 0)
+                .putInt(KEY_ZOOM_HOLD, leverSp.selectedItemPosition)
                 .apply()
         }
         save
@@ -5408,8 +5565,9 @@ class MainActivity : ComponentActivity() {
         const val KEY_TIMER = "timer"
         const val KEY_PALM = "palmGesture"
         const val KEY_QUICK_OPEN = "quickBarOpen"
+        const val KEY_MEDIA_ASKED = "mediaPermAsked"
         const val KEY_REMOTE_VIDEO_DATA = "remoteVideoMobileData"
-        const val KEY_ZOOM_LEVER = "zoomLever"
+        const val KEY_ZOOM_HOLD = "zoomHold"
         const val KEY_HINT_COUNT = "galleryHintCount"
         const val KEY_SOUND_SHOT = "soundShot"
         const val KEY_SOUND_TIMER = "soundTimer"

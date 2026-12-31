@@ -1205,7 +1205,7 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
                     val label = "${cfg.title}: ${i + 1}/${items.size} ${item.name}"
                     SyncStore.status.postValue("$label – začínám…")
                     val raw: InputStream? = try {
-                        ctx.contentResolver.openInputStream(item.uri)
+                        Originals.open(ctx, item.uri)   // i s polohou ve fotce
                     } catch (e: FileNotFoundException) {
                         null
                     } catch (e: SecurityException) {
