@@ -35,6 +35,8 @@ class ZoomImageView(context: Context) : ImageView(context) {
     /** Je v daném směru další fotka? (+1 další, -1 předchozí); null = vždy ano. Na okraji jen mírný posun s odporem. */
     var canSwipe: ((Int) -> Boolean)? = null
     var onTap: (() -> Unit)? = null
+    /** Švihnutí nahoru (true) / dolů (false) bez přiblížení – podrobnosti. */
+    var onVertical: ((Boolean) -> Unit)? = null
 
     private val m = Matrix()
     private var zoom = 1f
@@ -43,6 +45,7 @@ class ZoomImageView(context: Context) : ImageView(context) {
     private var downY = 0f
     private var multiTouch = false
     private var swiped = false
+    private var swipedVert = false
     private var dragged = 0f      // o kolik je fotka posunutá do strany
     private var rawDrag = 0f      // skutečný posun prstu
     private var springAnim: android.animation.ValueAnimator? = null
@@ -156,6 +159,11 @@ class ZoomImageView(context: Context) : ImageView(context) {
                 onSwipe?.invoke(dir)
                 return true
             }
+            if (zoom <= 1.01f && !multiTouch && onVertical != null && abs(vy) > abs(vx) * 1.5f && abs(vy) > 600) {
+                swipedVert = true
+                onVertical?.invoke(vy < 0)
+                return true
+            }
             return false
         }
 
@@ -179,7 +187,7 @@ class ZoomImageView(context: Context) : ImageView(context) {
             MotionEvent.ACTION_DOWN -> {
                 downX = event.x; downY = event.y
                 if (springAnim?.isRunning == true) { springAnim?.cancel(); fit() }
-                multiTouch = false; swiped = false; dragged = 0f; rawDrag = 0f
+                multiTouch = false; swiped = false; swipedVert = false; dragged = 0f; rawDrag = 0f
             }
             MotionEvent.ACTION_POINTER_DOWN -> multiTouch = true
         }
@@ -193,6 +201,13 @@ class ZoomImageView(context: Context) : ImageView(context) {
             ) {
                 swiped = true
                 onSwipe?.invoke(if (dx < 0) 1 else -1)
+            }
+            // pomalé tažení nahoru / dolů
+            if (!swiped && !swipedVert && zoom <= 1.01f && !multiTouch && event.actionMasked == MotionEvent.ACTION_UP &&
+                onVertical != null && abs(dy) > height / 6f && abs(dy) > abs(dx) * 1.5f
+            ) {
+                swipedVert = true
+                onVertical?.invoke(dy < 0)
             }
             // bez přechodu na jinou fotku vrátit fotku plynule na místo
             if (zoom <= 1.01f && dragged != 0f) {

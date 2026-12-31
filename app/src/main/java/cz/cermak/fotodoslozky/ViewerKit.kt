@@ -114,6 +114,8 @@ class VideoPane(ctx: Context, private val prefs: android.content.SharedPreferenc
 class SwipeFrame(ctx: Context) : FrameLayout(ctx) {
     var onSwipe: ((Int) -> Unit)? = null
     var canSwipe: ((Int) -> Boolean)? = null
+    /** Švihnutí nahoru (true) / dolů (false) – podrobnosti. */
+    var onVertical: ((Boolean) -> Unit)? = null
     private val slop = ViewConfiguration.get(ctx).scaledTouchSlop * 2
     private var downX = 0f
     private var downY = 0f
@@ -128,7 +130,9 @@ class SwipeFrame(ctx: Context) : FrameLayout(ctx) {
             }
             MotionEvent.ACTION_MOVE -> {
                 val dx = ev.x - downX
-                if (tracking && abs(dx) > slop && abs(dx) > abs(ev.y - downY) * 1.5f) return true
+                val dy = ev.y - downY
+                if (tracking && abs(dx) > slop && abs(dx) > abs(dy) * 1.5f) return true
+                if (tracking && onVertical != null && abs(dy) > slop && abs(dy) > abs(dx) * 1.5f) return true
             }
         }
         return false
@@ -138,6 +142,11 @@ class SwipeFrame(ctx: Context) : FrameLayout(ctx) {
     override fun onTouchEvent(ev: MotionEvent): Boolean {
         if (ev.actionMasked == MotionEvent.ACTION_UP) {
             val dx = ev.x - downX
+            val dy = ev.y - downY
+            if (onVertical != null && abs(dy) > abs(dx) * 1.5f) {
+                if (abs(dy) > height / 8f) onVertical?.invoke(dy < 0)
+                return true
+            }
             val dir = if (dx < 0) 1 else -1
             if (abs(dx) > width / 6f && canSwipe?.invoke(dir) != false) onSwipe?.invoke(dir)
         }

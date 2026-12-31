@@ -46,7 +46,7 @@ object Ui {
     }
 
     /** Kulaté tlačítko s ikonou uprostřed (žlutá ikona = zapnuto). */
-    fun circleIcon(ctx: Context, res: Int, on: Boolean, sizeDp: Int = 42, bg: Int = 0x33FFFFFF): Drawable {
+    fun circleIcon(ctx: Context, res: Int, on: Boolean, sizeDp: Int = 42, bg: Int = 0xE62C2C2C.toInt()): Drawable {
         val ic = icon(ctx, res, if (on) ACCENT else Color.WHITE)
         val ld = LayerDrawable(arrayOf(circle(bg), ic))
         val s = dp(ctx, sizeDp)
@@ -56,11 +56,15 @@ object Ui {
         return ld
     }
 
-    /** Rychlé tlačítko: kulatá ikona a malý popisek pod ní. */
-    fun quick(tv: TextView, res: Int, label: String, on: Boolean) {
-        tv.setCompoundDrawables(null, circleIcon(tv.context, res, on), null, null)
-        tv.text = label
-        tv.setTextColor(if (on) ACCENT else TEXT2)
+    /** Tlačítko v liště ⠿: ikona a případně hodnota; žlutá = zapnuto. Popis se ukáže po podržení. */
+    fun quick(tv: TextView, res: Int?, value: String, desc: String, on: Boolean) {
+        val c = if (on) ACCENT else Color.WHITE
+        tv.setCompoundDrawablesRelative(res?.let { icon(tv.context, it, c, 24) }, null, null, null)
+        tv.compoundDrawablePadding = if (res != null && value.isNotEmpty()) dp(tv.context, 3) else 0
+        tv.text = value
+        tv.setTextColor(c)
+        tv.contentDescription = desc
+        tv.tooltipText = desc
     }
 
     /** Tlačítko lišty: ikona nad popiskem. */
