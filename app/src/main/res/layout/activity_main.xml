@@ -392,7 +392,21 @@
                 android:textSize="14sp" />
         </LinearLayout>
 
-        <!-- zoom: tlačítka, po podržení posuvník -->
+        <!-- hodnota zoomu nad pravítkem -->
+        <TextView
+            android:id="@+id/ruler_value"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginBottom="6dp"
+            android:shadowColor="#AA000000"
+            android:shadowRadius="6"
+            android:textColor="#FFD54F"
+            android:textSize="16sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
+        <!-- zoom: předvolby, po podržení pravítko (u videa páčka) -->
         <FrameLayout
             android:id="@+id/zoom_box"
             android:layout_width="match_parent"
@@ -422,6 +436,44 @@
                 android:padding="9dp"
                 android:src="@drawable/ic_more" />
 
+            <!-- další předvolby (5×, 10×): na chvíli po ťuknutí na vybraný zoom -->
+            <LinearLayout
+                android:id="@+id/zoom_extra"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="end|center_vertical"
+                android:orientation="horizontal"
+                android:visibility="gone" />
+
+            <FrameLayout
+                android:id="@+id/ruler_box"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:background="@drawable/dark_pill"
+                android:visibility="gone">
+
+                <cz.cermak.fotodoslozky.ZoomRuler
+                    android:id="@+id/ruler"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="Pravítko zoomu" />
+
+                <TextView
+                    android:id="@+id/ruler_close"
+                    android:layout_width="32dp"
+                    android:layout_height="32dp"
+                    android:layout_gravity="end|center_vertical"
+                    android:layout_marginEnd="7dp"
+                    android:background="@drawable/zoom_on"
+                    android:clickable="true"
+                    android:contentDescription="Zavřít pravítko"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:text="✕"
+                    android:textColor="#FFFFFF"
+                    android:textSize="14sp" />
+            </FrameLayout>
+
             <LinearLayout
                 android:id="@+id/zoom_slider_row"
                 android:layout_width="match_parent"
@@ -449,6 +501,16 @@
                     android:max="1000" />
             </LinearLayout>
         </FrameLayout>
+
+        <!-- předvolby pod pravítkem; nahrazují řádek režimů (stejná výška, pravítko neposkočí) -->
+        <LinearLayout
+            android:id="@+id/ruler_presets"
+            android:layout_width="match_parent"
+            android:layout_height="36dp"
+            android:layout_marginBottom="14dp"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:visibility="gone" />
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -538,6 +600,7 @@
 
         <!-- režimy: PRO · NOC · FOTO · PORTRÉT · VIDEO (vyplní se podle možností telefonu) -->
         <HorizontalScrollView
+            android:id="@+id/mode_scroll"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
