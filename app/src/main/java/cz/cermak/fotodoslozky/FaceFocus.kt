@@ -35,6 +35,16 @@ class FaceOverlay @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private var boxes: List<RectF> = emptyList()
     private var active = -1
+    private var track: RectF? = null
+
+    /** Rámeček sledovaného místa (ťuknutí do náhledu); null = skrýt. */
+    fun track(r: RectF?) {
+        if (r == null && track == null) return
+        track = r
+        invalidate()
+    }
+
+    fun inTrack(x: Float, y: Float) = track?.contains(x, y) == true
 
     fun show(b: List<RectF>, activeIdx: Int) {
         if (b.isEmpty() && boxes.isEmpty()) return
@@ -49,6 +59,21 @@ class FaceOverlay @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
             paint.color = if (i == active) Ui.ACCENT else 0xB3FFFFFF.toInt()
             paint.strokeWidth = (if (i == active) 2f else 1.3f) * d
             c.drawRoundRect(r, 10 * d, 10 * d, paint)
+        }
+        track?.let { r ->
+            paint.color = Ui.ACCENT
+            paint.strokeWidth = 1f * d
+            c.drawRoundRect(r, 3 * d, 3 * d, paint)
+            // silnější rohy
+            paint.strokeWidth = 2.5f * d
+            paint.strokeCap = Paint.Cap.ROUND
+            val l = r.width() * 0.22f
+            for (sx in intArrayOf(-1, 1)) for (sy in intArrayOf(-1, 1)) {
+                val x = if (sx < 0) r.left else r.right
+                val y = if (sy < 0) r.top else r.bottom
+                c.drawLine(x, y, x - sx * l, y, paint)
+                c.drawLine(x, y, x, y - sy * l, paint)
+            }
         }
     }
 
@@ -93,6 +118,10 @@ class FaceFocus(private val ctx: Context, private val overlay: FaceOverlay) {
     private var applied: Rect? = null
     private var appliedAt = 0L
     private var pausedUntil = 0L
+    /** Výřez snímače, který je vidět v náhledu (mění se zoomem). */
+    private var crop: Rect? = null
+    /** Ostří se na sledované místo – obličeje teď ostření neřídí. */
+    private var tracking = false
 
     private val lost = Runnable { clear() }
 
@@ -115,10 +144,10 @@ class FaceFocus(private val ctx: Context, private val overlay: FaceOverlay) {
     /** Nabízí telefon rozpoznání obličejů aplikacím? */
     fun supported(isFront: Boolean): Boolean = chars(isFront)?.let { faceMode(it) } != null
 
-    /** Zapne rozpoznání v náhledu; volat před jeho sestavením. */
-    fun attach(builder: Preview.Builder, isFront: Boolean) {
+    /** Připojí se k náhledu; volat před jeho sestavením. [detect] = rozpoznávat obličeje. */
+    fun attach(builder: Preview.Builder, isFront: Boolean, detect: Boolean) {
         val ch = chars(isFront) ?: return
-        val fm = faceMode(ch) ?: return
+        val fm = if (detect) faceMode(ch) else null
         front = isFront
         orientation = ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
         sensor = ch.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
@@ -126,15 +155,17 @@ class FaceFocus(private val ctx: Context, private val overlay: FaceOverlay) {
         maxAe = ch.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0
         val g = gen
         val ext = Camera2Interop.Extender(builder)
-        ext.setCaptureRequestOption(CaptureRequest.STATISTICS_FACE_DETECT_MODE, fm)
+        if (fm != null) ext.setCaptureRequestOption(CaptureRequest.STATISTICS_FACE_DETECT_MODE, fm)
         ext.setSessionCaptureCallback(object : CameraCaptureSession.CaptureCallback() {
             override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, res: TotalCaptureResult) {
                 // nejvýš ~10× za sekundu
                 val now = SystemClock.uptimeMillis()
                 if (now - lastPost < 100) return
                 lastPost = now
-                val f = res.get(CaptureResult.STATISTICS_FACES) ?: return
                 val crop = res.get(CaptureResult.SCALER_CROP_REGION) ?: sensor ?: return
+                ui.post { if (g == gen) this@FaceFocus.crop = crop }
+                if (fm == null) return
+                val f = res.get(CaptureResult.STATISTICS_FACES) ?: return
                 val rects = f.filter { it.score >= 20 && it.bounds.width() > 0 && it.bounds.height() > 0 }.map { Rect(it.bounds) }
                 ui.post { if (g == gen) onFaces(rects, crop) }
             }
@@ -147,6 +178,9 @@ class FaceFocus(private val ctx: Context, private val overlay: FaceOverlay) {
         ui.removeCallbacks(lost)
         camera = null
         sensor = null
+        crop = null
+        tracking = false
+        overlay.track(null)
         faces = emptyList(); target = null; applied = null; userPicked = false
         pausedUntil = 0L
         overlay.show(emptyList(), -1)
@@ -161,9 +195,31 @@ class FaceFocus(private val ctx: Context, private val overlay: FaceOverlay) {
         release()
     }
 
+    /** Umí kamera ostřit na pohybující se místo? */
+    fun canTrack() = camera != null && crop != null && maxAf > 0 && allowAf()
+
+    /** Ostřit na místo v náhledu; volá se opakovaně, jak se místo hýbe. */
+    fun follow(box: RectF) {
+        val c = crop ?: return
+        if (!tracking) {
+            tracking = true
+            userPicked = false
+            applied = null
+        }
+        drive(toSensor(box, c))
+    }
+
+    /** Konec sledování: zpět na celý obraz nebo obličeje. */
+    fun unfollow() {
+        if (!tracking) return
+        tracking = false
+        release()
+    }
+
     /** Ťuknutí na obličej: vybere ho. Vrací false, když pod prstem žádný není. */
     fun pick(x: Float, y: Float): Boolean {
         val f = faces.getOrNull(overlay.hit(x, y)) ?: return false
+        tracking = false
         target = f
         userPicked = true
         pausedUntil = 0L
@@ -193,7 +249,7 @@ class FaceFocus(private val ctx: Context, private val overlay: FaceOverlay) {
             else -> same
         }
         val t = target ?: return
-        val paused = SystemClock.uptimeMillis() < pausedUntil || !(allowAf() || allowAe())
+        val paused = tracking || SystemClock.uptimeMillis() < pausedUntil || !(allowAf() || allowAe())
         overlay.show(list.map { toView(it, crop) }, if (paused) -1 else list.indexOf(t))
         if (paused) release() else drive(t)
     }
@@ -229,7 +285,7 @@ class FaceFocus(private val ctx: Context, private val overlay: FaceOverlay) {
 
     /** Vrátí kameře měření z celého obrazu. */
     private fun release() {
-        if (applied == null) return
+        if (tracking || applied == null) return
         applied = null
         if (camera != null) restore()
     }
@@ -240,6 +296,29 @@ class FaceFocus(private val ctx: Context, private val overlay: FaceOverlay) {
         userPicked = false
         overlay.show(emptyList(), -1)
         release()
+    }
+
+    /** Obráceně k [toView]: místo v náhledu → souřadnice snímače. */
+    private fun toSensor(r: RectF, crop: Rect): Rect {
+        val asp = ratio()
+        var w = crop.width().toFloat()
+        var h = crop.height().toFloat()
+        if (asp > w / h) h = w / asp else w = h * asp
+        val l = crop.exactCenterX() - w / 2
+        val t = crop.exactCenterY() - h / 2
+        val p = previewRect()
+        fun map(x: Float, y: Float): Pair<Float, Float> {
+            val a0 = ((x - p.left) / p.width()).coerceIn(0f, 1f)
+            val b = ((y - p.top) / p.height()).coerceIn(0f, 1f)
+            val a = if (front) 1 - a0 else a0
+            return if (orientation == 270) 1 - b to a else b to 1 - a
+        }
+        val a = map(r.left, r.top)
+        val b = map(r.right, r.bottom)
+        return Rect(
+            (l + min(a.first, b.first) * w).toInt(), (t + min(a.second, b.second) * h).toInt(),
+            (l + max(a.first, b.first) * w).toInt(), (t + max(a.second, b.second) * h).toInt()
+        )
     }
 
     /** Souřadnice snímače → náhled: výřez zoomu, ořez na poměr stran, otočení a zrcadlení přední kamery. */

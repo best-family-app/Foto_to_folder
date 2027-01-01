@@ -116,6 +116,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var palmLabel: TextView
     private val palm by lazy { PalmGesture(this) }
     private lateinit var faceFocus: FaceFocus
+    private lateinit var faceOverlay: FaceOverlay
+    private lateinit var tapTracker: TapTracker
     /** Do kdy se gesto dlaně ignoruje (odpočet + chvíle po vyfocení). */
     private var palmBlockedUntil = 0L
     private lateinit var torchBtn: TextView
@@ -366,8 +368,20 @@ class MainActivity : ComponentActivity() {
         }
         grid = findViewById(R.id.grid)
         level = findViewById(R.id.level)
+        tapTracker = TapTracker(
+            preview, { previewRect() }, { camera?.cameraInfo?.zoomState?.value?.zoomRatio ?: 1f },
+            onMove = { box ->
+                faceOverlay.track(box)
+                if (box != null) {
+                    focusRing.visibility = View.INVISIBLE
+                    faceFocus.follow(box)
+                }
+            },
+            onLost = { stopTracking() }
+        )
         focusRing = findViewById(R.id.focus_ring)
-        faceFocus = FaceFocus(applicationContext, findViewById(R.id.faces)).apply {
+        faceOverlay = findViewById(R.id.faces)
+        faceFocus = FaceFocus(applicationContext, faceOverlay).apply {
             previewRect = { this@MainActivity.previewRect() }
             ratio = { if (is169()) 16f / 9f else 4f / 3f }
             allowAf = { !aeAfLocked && !(mode == Mode.PRO && pro.manualFocus) }
@@ -733,6 +747,7 @@ class MainActivity : ComponentActivity() {
         stopGps()
         ui.removeCallbacks(updPoll)
         if (leverActive) stopLever()
+        stopTracking()
         level.stop()
         cancelCountdown()
         bursting = false
@@ -747,6 +762,7 @@ class MainActivity : ComponentActivity() {
         orientation.disable()
         runCatching { sounds.release() }
         palm.close()
+        tapTracker.close()
         recording?.stop()
         ioExecutor.shutdown()
         thumbExecutor.shutdown()
@@ -840,8 +856,9 @@ class MainActivity : ComponentActivity() {
         // obličeje: ne s rozšířeními Samsungu (noc / portrét / HDR), ta obraz řídí sama
         val extUsed = !boundVideo() && (mode == Mode.NIGHT || (mode == Mode.PORTRAIT && bokehAvailable) ||
             (mode == Mode.PHOTO && hdrAvailable && prefs.getBoolean(KEY_HDR, false)))
+        tapTracker.stop()
         faceFocus.reset()
-        if (!extUsed && prefs.getBoolean(KEY_FACES, true)) runCatching { faceFocus.attach(previewBuilder, front) }
+        if (!extUsed) runCatching { faceFocus.attach(previewBuilder, front, prefs.getBoolean(KEY_FACES, true)) }
         val pv = previewBuilder.build()
         pv.setSurfaceProvider(preview.surfaceProvider)
 
@@ -1751,6 +1768,13 @@ class MainActivity : ComponentActivity() {
         return RectF(left, top, left + cw, top + ch)
     }
 
+    /** Přestane sledovat ťuknuté místo a vrátí běžné ostření. */
+    private fun stopTracking() {
+        tapTracker.stop()
+        faceOverlay.track(null)
+        faceFocus.unfollow()
+    }
+
     private fun focusAt(x: Float, y: Float, lock: Boolean) {
         val cam = camera ?: return
         val r = previewRect()
@@ -1759,6 +1783,15 @@ class MainActivity : ComponentActivity() {
         if (aeAfLocked && !lock) {
             aeAfLocked = false
             lockLabel.visibility = View.GONE
+        }
+        // ťuknutí do rámečku sledování ho zruší
+        val cancel = !lock && faceOverlay.inTrack(x, y)
+        stopTracking()
+        if (cancel) {
+            cam.cameraControl.cancelFocusAndMetering()
+            ui.removeCallbacks(hideExposure)
+            hideExposure.run()
+            return
         }
         // ťuknutí na obličej ho vybere a kamera se ho drží; jinde ostří na místo jako dosud
         if (!lock && faceFocus.pick(x, y)) {
@@ -1779,7 +1812,10 @@ class MainActivity : ComponentActivity() {
         if (flags != 0) {
             val point = preview.meteringPointFactory.createPoint(x, y)
             val b = FocusMeteringAction.Builder(point, flags)
-            if (lock) b.disableAutoCancel() else b.setAutoCancelDuration(5, TimeUnit.SECONDS)
+            // sledování: po doostření převezme kamera průběžné ostření na pohyblivé místo
+            val track = !lock && prefs.getBoolean(KEY_TRACK, true) && faceFocus.canTrack() &&
+                tapTracker.start(x, y, dp(64).toFloat())
+            if (lock) b.disableAutoCancel() else b.setAutoCancelDuration(if (track) 2 else 5, TimeUnit.SECONDS)
             cam.cameraControl.startFocusAndMetering(b.build())
         }
         if (lock) {
@@ -4978,7 +5014,11 @@ class MainActivity : ComponentActivity() {
         box.addView(sLabel("Podržení tlačítka zoomu ve FOTO a PRO (ve VIDEU vždy páčka)"))
         box.addView(leverSp)
         val facesCb = sCheck("Ostřit na obličeje", prefs.getBoolean(KEY_FACES, true))
-        box.addView(Ui.section(this, "Obličeje"))
+        val trackCb = sCheck("Sledovat místo po ťuknutí", prefs.getBoolean(KEY_TRACK, true))
+        box.addView(Ui.section(this, "Ostření"))
+        box.addView(trackCb)
+        box.addView(sNote("Ťukni do náhledu: žlutý rámeček se místa drží a ostří na něj, i když pohneš telefonem. " +
+            "Ťuknutím do rámečku sledování zrušíš. Na jednolité ploše (holá zeď) se nemá čeho chytit a ostří se jako dosud. Ne v NOCI a s HDR."))
         box.addView(facesCb)
         box.addView(sNote(
             if (faceFocus.supported(prefs.getBoolean(KEY_FRONT, false)))
@@ -4998,6 +5038,7 @@ class MainActivity : ComponentActivity() {
                 .putBoolean(KEY_TIMER_BLINK, blinkCb.isChecked)
                 .putBoolean(KEY_PALM, palmCb.isChecked)
                 .putBoolean(KEY_FACES, facesCb.isChecked)
+                .putBoolean(KEY_TRACK, trackCb.isChecked)
                 .putInt(KEY_ZOOM_HOLD, leverSp.selectedItemPosition)
                 .apply()
         }
@@ -5639,6 +5680,7 @@ class MainActivity : ComponentActivity() {
         const val KEY_MODE = "mode"
         const val KEY_TIMER = "timer"
         const val KEY_PALM = "palmGesture"
+        const val KEY_TRACK = "tapTrack"
         const val KEY_FACES = "faceFocus"
         const val KEY_QUICK_OPEN = "quickBarOpen"
         const val KEY_MEDIA_ASKED = "mediaPermAsked"
