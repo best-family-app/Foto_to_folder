@@ -1,2 +1,3 @@
-Ostření na obličeje: žlutý rámeček ukazuje, na koho se ostří a měří světlo. Ťuknutím vybereš jiný obličej.
-Vypnout jde v Nastavení → Ovládání.
+Náhled při focení: vpravo nahoře tlačítko Galerie – otevře galerii na stejné fotce.
+Galerie – Odeslané: složky jsou podle cílové složky na serveru, ne podle složky a data v telefonu.
+Kontrola na serveru najde fotku i po přesunu nebo přejmenování v telefonu.
