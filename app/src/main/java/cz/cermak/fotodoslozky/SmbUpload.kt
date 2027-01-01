@@ -732,6 +732,7 @@ object SyncStore {
         val size: Long,
         val modified: Long,
         val isVideo: Boolean,
+        val sentTo: String? = null,    // u odeslaných: podsložka na serveru, kam soubor šel (null = neznámo)
         val skipped: Boolean = false   // označeno „Neodesílat“ – zůstává v galerii, Odeslat vše ho přeskočí
     )
 
@@ -764,7 +765,9 @@ object SyncStore {
     private class State(
         val sent: MutableSet<String> = mutableSetOf(),
         val skip: MutableSet<String> = mutableSetOf(),
-        val fp: MutableMap<String, String> = mutableMapOf()
+        val fp: MutableMap<String, String> = mutableMapOf(),
+        /** Kam na server soubor šel: „podsložka/název“ (přesun ani přejmenování v telefonu to nemění). */
+        val dst: MutableMap<String, String> = mutableMapOf()
     )
 
     private var state: MutableMap<String, State>? = null
@@ -786,6 +789,7 @@ object SyncStore {
                     arr(p.getJSONObject(k).optJSONArray("sent"), s.sent)
                     arr(p.getJSONObject(k).optJSONArray("skip"), s.skip)
                     p.getJSONObject(k).optJSONObject("fp")?.let { f -> for (u in f.keys()) s.fp[u] = f.getString(u) }
+                    p.getJSONObject(k).optJSONObject("dst")?.let { f -> for (u in f.keys()) s.dst[u] = f.getString(u) }
                     m[k] = s
                 }
             } else {
@@ -807,7 +811,9 @@ object SyncStore {
         ensure(ctx).forEach { (k, s) ->
             val fp = JSONObject()
             s.fp.forEach { (u, v) -> fp.put(u, v) }
-            p.put(k, JSONObject().put("sent", JSONArray(s.sent.toList())).put("skip", JSONArray(s.skip.toList())).put("fp", fp))
+            val dst = JSONObject()
+            s.dst.forEach { (u, v) -> dst.put(u, v) }
+            p.put(k, JSONObject().put("sent", JSONArray(s.sent.toList())).put("skip", JSONArray(s.skip.toList())).put("fp", fp).put("dst", dst))
         }
         ctx.applicationContext.filesDir.resolve(FILE).writeText(JSONObject().put("v", 2).put("p", p).toString())
     }
@@ -837,8 +843,9 @@ object SyncStore {
     }.getOrNull()
 
     @Synchronized
-    fun markSent(ctx: Context, profileId: String, uri: Uri) {
+    fun markSent(ctx: Context, profileId: String, uri: Uri, remoteDir: String, name: String) {
         val s = of(ctx, profileId)
+        s.dst[uri.toString()] = "$remoteDir/$name"
         s.sent.add(uri.toString())
         s.skip.remove(uri.toString())
         fpOf(ctx, uri)?.let { s.fp[uri.toString()] = it }
@@ -850,7 +857,7 @@ object SyncStore {
     fun unmarkSent(ctx: Context, profileId: String, uris: Collection<Uri>) {
         val s = of(ctx, profileId)
         var changed = false
-        uris.forEach { if (s.sent.remove(it.toString())) changed = true }
+        uris.forEach { if (s.sent.remove(it.toString())) changed = true; s.dst.remove(it.toString()) }
         if (changed) save(ctx)
     }
 
@@ -864,7 +871,10 @@ object SyncStore {
             Transfer.open(ctx, cfg) { up ->
                 for ((i, it) in items.withIndex()) {
                     if (stopped()) break
-                    if (up.size(Transfer.remoteDir(cfg, it.dir), it.name) == null) missing += it.uri
+                    // hledat tam, kam soubor opravdu šel (v telefonu mohl být přesunutý nebo přejmenovaný)
+                    val dst = sentPath(ctx, cfg.id, it.uri)
+                    val dir = dst?.substringBeforeLast('/') ?: Transfer.remoteDir(cfg, it.dir)
+                    if (up.size(dir, dst?.substringAfterLast('/') ?: it.name) == null) missing += it.uri
                     onStep(i + 1, items.size)
                 }
             }
@@ -874,6 +884,9 @@ object SyncStore {
         }
         return missing.size
     }
+
+    @Synchronized
+    private fun sentPath(ctx: Context, profileId: String, uri: Uri): String? = of(ctx, profileId).dst[uri.toString()]
 
     /** Byl soubor odeslaný na některý server? */
     @Synchronized
@@ -892,6 +905,7 @@ object SyncStore {
                 if (s.sent.remove(a)) { s.sent.add(b); changed = true }
                 if (s.skip.remove(a)) { s.skip.add(b); changed = true }
                 s.fp.remove(a)?.let { s.fp[b] = it; changed = true }
+                s.dst.remove(a)?.let { s.dst[b] = it; changed = true }
             }
         }
         if (changed) save(ctx)
@@ -905,6 +919,7 @@ object SyncStore {
             if (s.sent.remove(a)) { s.sent.add(b); changed = true }
             if (s.skip.remove(a)) { s.skip.add(b); changed = true }
             s.fp.remove(a)?.let { s.fp[b] = it; changed = true }
+            s.dst.remove(a)?.let { s.dst[b] = it; changed = true }
         }
         if (changed) save(ctx)
     }
@@ -944,6 +959,7 @@ object SyncStore {
                 if (s.skip.remove(old)) s.skip.add(k)
                 s.fp.remove(old)
                 s.fp[k] = f.fp
+                s.dst.remove(old)?.let { d -> s.dst[k] = d }
                 changed = true
             }
         }
@@ -1019,7 +1035,9 @@ object SyncStore {
         walk(DocumentsContract.getTreeDocumentId(tree), "", 0)
         if (complete) reconcile(ctx, raw)
         return raw.filter { isSent(ctx, profileId, it.uri) == sent }
-            .map { Item(it.uri, it.name, it.rel, it.size, it.modified, it.isVideo, isSkipped(ctx, profileId, it.uri)) }
+            .map { Item(it.uri, it.name, it.rel, it.size, it.modified, it.isVideo,
+                if (sent) sentPath(ctx, profileId, it.uri)?.substringBeforeLast('/') else null,
+                isSkipped(ctx, profileId, it.uri)) }
             .sortedByDescending { it.modified }
     }
 
@@ -1061,6 +1079,7 @@ object SyncStore {
             if (st.sent.retainAll(existing)) changed = true
             if (st.skip.retainAll(existing)) changed = true
             if (st.fp.keys.retainAll(existing)) changed = true
+            if (st.dst.keys.retainAll(existing)) changed = true
         }
         if (changed) save(ctx)
         return true
@@ -1242,7 +1261,7 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
                     if (up.size(remoteDir, item.name) == item.size) {
                         input.close()
                         bytesBefore += item.size
-                        SyncStore.markSent(ctx, cfg.id, item.uri)
+                        SyncStore.markSent(ctx, cfg.id, item.uri, remoteDir, item.name)
                         sentPer[item.dir] = (sentPer[item.dir] ?: 0) + 1
                         already++
                         done++
@@ -1251,7 +1270,8 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
                     }
                     lastPath = input.use { up.upload(remoteDir, item.name, it, item.modified) }
                     bytesBefore += item.size
-                    SyncStore.markSent(ctx, cfg.id, item.uri)
+                    // při shodě názvu dostal soubor na serveru jiný název – „foto (1).jpg“
+                    SyncStore.markSent(ctx, cfg.id, item.uri, remoteDir, lastPath.substringAfterLast('/').substringAfterLast('\\'))
                     sentPer[item.dir] = (sentPer[item.dir] ?: 0) + 1
                     if (cfg.deleteAfter) runCatching { DocumentFile.fromSingleUri(ctx, item.uri)?.delete() }
                     done++

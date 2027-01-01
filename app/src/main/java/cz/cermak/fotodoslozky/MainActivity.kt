@@ -3530,6 +3530,11 @@ class MainActivity : ComponentActivity() {
         val allItems = mutableListOf<SyncStore.Item>()    // vše ve složce
         var dirFilter: String? = null                     // null = všechny podsložky
         var showSent = false                              // záložka Odeslané
+        /** Složka pro třídění: v Odeslaných cílová na serveru, jinak podsložka v telefonu. */
+        fun groupOf(it: SyncStore.Item): String {
+            val t = target
+            return if (showSent && t != null) it.sentTo ?: Transfer.remoteDir(t, it.dir) else it.dir
+        }
         var viewerRefresh: (() -> Unit)? = null           // otevřené prohlížení se obnoví po změně seznamu
         var mainBtnRef: Button? = null
         val chipRow = LinearLayout(this).apply {
@@ -3760,7 +3765,7 @@ class MainActivity : ComponentActivity() {
         /** Čipy podsložek: „Vše“ + každá podsložka s počtem. */
         fun rebuildChips() {
             chipRow.removeAllViews()
-            val groups = allItems.groupBy { it.dir }.toSortedMap()
+            val groups = allItems.groupBy { groupOf(it) }.toSortedMap()
             // vybraná složka zůstává, i když se vyprázdnila (např. po přesunu fotek jinam)
             val df = dirFilter
             if (df != null && df !in groups) groups[df] = emptyList()
@@ -3795,7 +3800,7 @@ class MainActivity : ComponentActivity() {
 
         refilter = {
             items.clear()
-            items.addAll(if (dirFilter == null) allItems else allItems.filter { it.dir == dirFilter })
+            items.addAll(if (dirFilter == null) allItems else allItems.filter { groupOf(it) == dirFilter })
             val keys = items.map { it.uri.toString() }.toSet()
             selected.retainAll(keys)
             rebuildChips()
@@ -3934,7 +3939,8 @@ class MainActivity : ComponentActivity() {
         }
 
         /** Prohlížení přes celou obrazovku, švihnutím další / předchozí. */
-        fun openViewer(start: Int, onClose: (() -> Unit)? = null) {
+        fun openViewer(start: Int, onGallery: ((Int) -> Unit)? = null, onClose: (() -> Unit)? = null) {
+            var toGallery = false
             var idx = start
             // zobrazená fotka podle klíče – po odeslání / obnovení seznamu se pozice neztratí
             var curKey: String? = items.getOrNull(start)?.uri?.toString()
@@ -3999,6 +4005,24 @@ class MainActivity : ComponentActivity() {
             root.addView(img, android.widget.FrameLayout.LayoutParams(-1, -1))
             root.addView(vwrap, android.widget.FrameLayout.LayoutParams(-1, -1))
             root.addView(title, android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
+            // náhled otevřený z focení: vpravo nahoře přechod do Galerie na stejnou fotku
+            val vGallery = TextView(this).apply {
+                Ui.barButton(this, R.drawable.ic_grid, "Galerie")
+                contentDescription = "Otevřít galerii"
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                visibility = if (onGallery != null) View.VISIBLE else View.GONE
+                setOnClickListener { toGallery = true; dlg.dismiss() }
+            }
+            if (onGallery != null) title.setPadding(dp(16), dp(28), dp(96), dp(24))
+            root.addView(vGallery, android.widget.FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
+                setMargins(0, dp(18), dp(8), 0)
+            })
+            /** Dlouhý název se vedle tlačítka Galerie zkrátí uprostřed. */
+            fun shortName(prefix: String, name: String): CharSequence {
+                if (onGallery == null) return name
+                val w = resources.displayMetrics.widthPixels - dp(112) - title.paint.measureText(prefix)
+                return android.text.TextUtils.ellipsize(name, title.paint, w.coerceAtLeast(dp(60).toFloat()), android.text.TextUtils.TruncateAt.MIDDLE)
+            }
             val vSkipTag = TextView(this).apply {
                 text = "NEODESÍLAT"; textSize = 14f
                 setTypeface(null, android.graphics.Typeface.BOLD)
@@ -4047,8 +4071,9 @@ class MainActivity : ComponentActivity() {
                 val it = items[idx]
                 val key = it.uri.toString()
                 curKey = key
-                title.text = "${idx + 1} / ${items.size}   ${if (it.isVideo) "▶ " else ""}${it.name}\n" +
-                    listOf(it.dir.ifEmpty { "hlavní složka" }, fmtSize(it.size)).joinToString(" · ") +
+                val no = "${idx + 1} / ${items.size}   ${if (it.isVideo) "▶ " else ""}"
+                title.text = "$no${shortName(no, it.name)}\n" +
+                    listOf(groupOf(it).ifEmpty { "hlavní složka" }, fmtSize(it.size)).joinToString(" · ") +
                     (if (key in sending) " · čeká na odeslání" else "")
                 vSkipTag.visibility = if (it.skipped) View.VISIBLE else View.GONE
                 // přepínač: bílé „Odeslat“ = půjde na server, žluté „Neodesílat“ = zůstane jen v telefonu
@@ -4107,6 +4132,7 @@ class MainActivity : ComponentActivity() {
                     chromeWas = bottom.visibility
                     bottom.visibility = View.GONE
                     title.visibility = View.GONE
+                    vGallery.visibility = View.GONE
                     vwrap.setPadding(0, 0, 0, 0)
                     layoutDetails()
                     details.visibility = View.VISIBLE
@@ -4116,6 +4142,7 @@ class MainActivity : ComponentActivity() {
                     layoutDetails()
                     bottom.visibility = chromeWas
                     title.visibility = chromeWas
+                    if (onGallery != null) vGallery.visibility = chromeWas
                     vwrap.setPadding(0, 0, 0, if (chromeWas == View.VISIBLE) bottom.height else 0)
                     details.animate().translationY(details.height.toFloat()).setDuration(180)
                         .withEndAction { details.visibility = View.GONE }.start()
@@ -4173,6 +4200,7 @@ class MainActivity : ComponentActivity() {
                 val v = if (bottom.visibility == View.VISIBLE) View.GONE else View.VISIBLE
                 bottom.visibility = v
                 title.visibility = v
+                if (onGallery != null) vGallery.visibility = v
                 }
             }
             vwrap.onSwipe = img.onSwipe
@@ -4252,7 +4280,10 @@ class MainActivity : ComponentActivity() {
                 details.release()
                 video.release()
                 viewerRotation(false)
-                onClose?.invoke()
+                if (toGallery && onGallery != null) {
+                    sync()
+                    onGallery(idx)
+                } else onClose?.invoke()
             }
             dlg.show()
             viewerRotation(true)
@@ -4611,11 +4642,12 @@ class MainActivity : ComponentActivity() {
             dlg.window?.decorView?.alpha = 0f
             dlg.window?.setDimAmount(0f)
             reload {
-                if (items.isEmpty()) {
-                    // nic neodeslaného → běžná Galerie
+                fun reveal() {
                     dlg.window?.decorView?.alpha = 1f
                     dlg.window?.setDimAmount(0.6f)
-                } else openViewer(0) { if (dlg.isShowing) dlg.dismiss() }
+                }
+                if (items.isEmpty()) reveal()   // nic neodeslaného → běžná Galerie
+                else openViewer(0, onGallery = { pos -> reveal(); grid.setSelection(pos) }) { if (dlg.isShowing) dlg.dismiss() }
             }
         } else reload()
     }
