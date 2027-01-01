@@ -384,18 +384,14 @@
                 android:textSize="22sp"
                 android:visibility="invisible" />
 
-            <TextView
+            <View
                 android:id="@+id/quick_close"
                 android:layout_width="32dp"
                 android:layout_height="32dp"
-                android:background="@drawable/zoom_on"
+                android:background="@drawable/close_circle"
                 android:clickable="true"
                 android:contentDescription="Zavřít volby"
-                android:focusable="true"
-                android:gravity="center"
-                android:text="✕"
-                android:textColor="#FFFFFF"
-                android:textSize="14sp" />
+                android:focusable="true" />
         </LinearLayout>
 
         <!-- hodnota zoomu nad pravítkem -->
@@ -464,20 +460,16 @@
                     android:layout_height="match_parent"
                     android:contentDescription="Pravítko zoomu" />
 
-                <TextView
+                <View
                     android:id="@+id/ruler_close"
                     android:layout_width="32dp"
                     android:layout_height="32dp"
                     android:layout_gravity="end|center_vertical"
                     android:layout_marginEnd="7dp"
-                    android:background="@drawable/zoom_on"
+                    android:background="@drawable/close_circle"
                     android:clickable="true"
                     android:contentDescription="Zavřít pravítko"
-                    android:focusable="true"
-                    android:gravity="center"
-                    android:text="✕"
-                    android:textColor="#FFFFFF"
-                    android:textSize="14sp" />
+                    android:focusable="true" />
             </FrameLayout>
 
             <LinearLayout
