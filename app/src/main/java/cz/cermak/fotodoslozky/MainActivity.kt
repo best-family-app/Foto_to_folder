@@ -115,6 +115,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var updatePill: TextView
     private lateinit var palmLabel: TextView
     private val palm by lazy { PalmGesture(this) }
+    private lateinit var faceFocus: FaceFocus
     /** Do kdy se gesto dlaně ignoruje (odpočet + chvíle po vyfocení). */
     private var palmBlockedUntil = 0L
     private lateinit var torchBtn: TextView
@@ -366,6 +367,21 @@ class MainActivity : ComponentActivity() {
         grid = findViewById(R.id.grid)
         level = findViewById(R.id.level)
         focusRing = findViewById(R.id.focus_ring)
+        faceFocus = FaceFocus(applicationContext, findViewById(R.id.faces)).apply {
+            previewRect = { this@MainActivity.previewRect() }
+            ratio = { if (is169()) 16f / 9f else 4f / 3f }
+            allowAf = { !aeAfLocked && !(mode == Mode.PRO && pro.manualFocus) }
+            allowAe = { !aeAfLocked && !(mode == Mode.PRO && pro.manualExposure) }
+            restore = {
+                camera?.let { cam ->
+                    val c = caps
+                    runCatching {
+                        if (mode == Mode.PRO && c != null) pro.apply(cam, c)
+                        else Camera2CameraControl.from(cam.cameraControl).clearCaptureRequestOptions()
+                    }
+                }
+            }
+        }
         flash = findViewById(R.id.flash)
         countdownText = findViewById(R.id.countdown)
         folderText = findViewById(R.id.folder)
@@ -820,6 +836,11 @@ class MainActivity : ComponentActivity() {
         val previewBuilder = Preview.Builder()
             .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(ratioStrategy).build())
         if (boundVideo()) applyVideoOptions(Camera2Interop.Extender(previewBuilder))
+        // obličeje: ne s rozšířeními Samsungu (noc / portrét / HDR), ta obraz řídí sama
+        val extUsed = !boundVideo() && (mode == Mode.NIGHT || (mode == Mode.PORTRAIT && bokehAvailable) ||
+            (mode == Mode.PHOTO && hdrAvailable && prefs.getBoolean(KEY_HDR, false)))
+        faceFocus.reset()
+        if (!extUsed && prefs.getBoolean(KEY_FACES, true)) runCatching { faceFocus.attach(previewBuilder, front) }
         val pv = previewBuilder.build()
         pv.setSurfaceProvider(preview.surfaceProvider)
 
@@ -961,6 +982,7 @@ class MainActivity : ComponentActivity() {
         } else {
             runCatching { Camera2CameraControl.from(cam.cameraControl).clearCaptureRequestOptions() }
         }
+        faceFocus.bound(cam)
         updateTopBar()
         updateModeUi()
 
@@ -1737,6 +1759,17 @@ class MainActivity : ComponentActivity() {
             aeAfLocked = false
             lockLabel.visibility = View.GONE
         }
+        // ťuknutí na obličej ho vybere a kamera se ho drží; jinde ostří na místo jako dosud
+        if (!lock && faceFocus.pick(x, y)) {
+            focusRing.visibility = View.INVISIBLE
+            if (cam.cameraInfo.exposureState.isExposureCompensationSupported && !(mode == Mode.PRO && pro.manualExposure)) {
+                exposureRow.visibility = View.VISIBLE
+            }
+            ui.removeCallbacks(hideExposure)
+            ui.postDelayed(hideExposure, 4000)
+            return
+        }
+        faceFocus.pause(5000)
         val manualFocus = mode == Mode.PRO && pro.manualFocus
         val manualExp = mode == Mode.PRO && pro.manualExposure
         var flags = 0
@@ -4911,6 +4944,14 @@ class MainActivity : ComponentActivity() {
         box.addView(Ui.section(this, "Zoom"))
         box.addView(sLabel("Podržení tlačítka zoomu ve FOTO a PRO (ve VIDEU vždy páčka)"))
         box.addView(leverSp)
+        val facesCb = sCheck("Ostřit na obličeje", prefs.getBoolean(KEY_FACES, true))
+        box.addView(Ui.section(this, "Obličeje"))
+        box.addView(facesCb)
+        box.addView(sNote(
+            if (faceFocus.supported(prefs.getBoolean(KEY_FRONT, false)))
+                "Žlutý rámeček = na ten obličej se ostří a měří světlo. Ťuknutím vybereš jiný. Funguje ve FOTO, VIDEU a PRO, ne v NOCI a s HDR."
+            else "Tento telefon rozpoznání obličejů aplikacím nenabízí – ostří se jako dosud."
+        ))
         box.addView(Ui.section(this, "Gesto"))
         box.addView(palmCb)
         box.addView(sNote("Ukaž do kamery otevřenou dlaň → vyfotí se za 2 s (nebo za čas časovače). " +
@@ -4923,6 +4964,7 @@ class MainActivity : ComponentActivity() {
                 .putBoolean(KEY_SOUND_TIMER, soundTimer.isChecked)
                 .putBoolean(KEY_TIMER_BLINK, blinkCb.isChecked)
                 .putBoolean(KEY_PALM, palmCb.isChecked)
+                .putBoolean(KEY_FACES, facesCb.isChecked)
                 .putInt(KEY_ZOOM_HOLD, leverSp.selectedItemPosition)
                 .apply()
         }
@@ -5564,6 +5606,7 @@ class MainActivity : ComponentActivity() {
         const val KEY_MODE = "mode"
         const val KEY_TIMER = "timer"
         const val KEY_PALM = "palmGesture"
+        const val KEY_FACES = "faceFocus"
         const val KEY_QUICK_OPEN = "quickBarOpen"
         const val KEY_MEDIA_ASKED = "mediaPermAsked"
         const val KEY_REMOTE_VIDEO_DATA = "remoteVideoMobileData"
