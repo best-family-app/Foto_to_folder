@@ -8,6 +8,7 @@ Android aplikace: živý náhled kamery, každé klepnutí na spoušť (nebo tla
 - **Spoušť** – podržení = rychlé video nebo sériové snímky, samospoušť 2/5/10 s, HDR (kde je podporováno)
 - **Zoom** – roztažením prstů, tlačítky 0,6× / 1× / 2× / 3× / 5× / 10× (podle čoček telefonu), podržením tlačítka posuvník
 - **Ostření a expozice** – ťuknutím do obrazu zaostří a změří světlo (jen uvnitř obrazu), posuvník ☀ upraví jas, podržením zámek AE/AF
+- **Obličeje** – průběžné ostření a měření světla na obličej (rozpoznání v kameře telefonu), ťuknutím výběr jiného
 - **Blesk** vyp / auto / zap, **Světlo** (svítilna i při videu)
 - **Poměr stran** 4:3 / 16:9, **mřížka** třetin, **vodováha**, **přední / zadní** kamera
 - **Odesílání na server** – víc serverových profilů (SMB / FTP / FTPS / SFTP), Nastavení → Servery…; vše se ukládá do složky v telefonu, na server se odesílá jen ručně: ⇪ Odeslat otevře seznam neodeslaných souborů (odeslat / zrušit jednotlivě nebo vše, volitelně jen přes Wi-Fi a smazání po odeslání; při chybě přihlášení se nic neopakuje)
