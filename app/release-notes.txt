@@ -1,2 +1,2 @@
-Sjednocené ikony: stejná funkce má všude stejnou ikonu (Galerie, server, odeslání, gesto, blesk, časovač, svítilna, zavření).
-Náhled: tlačítko se jmenuje „Odeslat“ jako v galerii.
+Ostření: ťukni do náhledu a žlutý rámeček se místa drží a ostří na něj, i když pohneš telefonem. Ťuknutím do rámečku ho zrušíš (Nastavení → Ovládání → Ostření).
+Nová ikona Galerie – obrázek s horami a sluncem.
