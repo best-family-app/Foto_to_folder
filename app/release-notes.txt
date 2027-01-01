@@ -1,2 +1,2 @@
-Zoom: podržením se u fotek otevře pravítko – doleva přiblíží, doprava oddálí. Ťuknutí na vybraný zoom ukáže 5× a 10×. U videa zůstává páčka, její střed je vždy uprostřed.
-Poloha ve fotkách: po povolení „Fotky a videa“ se ukáže v podrobnostech a přenese se i na server.
+Ostření na obličeje: žlutý rámeček ukazuje, na koho se ostří a měří světlo. Ťuknutím vybereš jiný obličej.
+Vypnout jde v Nastavení → Ovládání.
