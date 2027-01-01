@@ -1,3 +1,2 @@
-Náhled při focení: vpravo nahoře tlačítko Galerie – otevře galerii na stejné fotce.
-Galerie – Odeslané: složky jsou podle cílové složky na serveru, ne podle složky a data v telefonu.
-Kontrola na serveru najde fotku i po přesunu nebo přejmenování v telefonu.
+Sjednocené ikony: stejná funkce má všude stejnou ikonu (Galerie, server, odeslání, gesto, blesk, časovač, svítilna, zavření).
+Náhled: tlačítko se jmenuje „Odeslat“ jako v galerii.
