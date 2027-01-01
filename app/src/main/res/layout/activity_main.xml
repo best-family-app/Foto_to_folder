@@ -21,6 +21,12 @@
         android:layout_height="match_parent"
         android:visibility="gone" />
 
+    <!-- rámečky kolem obličejů -->
+    <cz.cermak.fotodoslozky.FaceOverlay
+        android:id="@+id/faces"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
     <View
         android:id="@+id/focus_ring"
         android:layout_width="72dp"
