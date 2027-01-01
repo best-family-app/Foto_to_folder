@@ -45,6 +45,29 @@ object Ui {
         return d
     }
 
+    /** Znaky v textu → stejné ikony jako na tlačítkách (jedna funkce = všude stejná ikona). */
+    private val INLINE = mapOf(
+        "✋" to R.drawable.ic_hand, "☁" to R.drawable.ic_cloud, "⚡" to R.drawable.ic_flash,
+        "⏱" to R.drawable.ic_timer, "🔦" to R.drawable.ic_torch
+    )
+
+    fun inline(tv: TextView, text: String): CharSequence {
+        if (INLINE.keys.none { it in text }) return text
+        val out = android.text.SpannableString(text)
+        val size = (tv.textSize * 1.2f).toInt()
+        val align = if (android.os.Build.VERSION.SDK_INT >= 29) android.text.style.DynamicDrawableSpan.ALIGN_CENTER
+        else android.text.style.DynamicDrawableSpan.ALIGN_BOTTOM
+        for ((sign, res) in INLINE) {
+            var i = text.indexOf(sign)
+            while (i >= 0) {
+                val d = icon(tv.context, res, tv.currentTextColor).apply { setBounds(0, 0, size, size) }
+                out.setSpan(android.text.style.ImageSpan(d, align), i, i + sign.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                i = text.indexOf(sign, i + sign.length)
+            }
+        }
+        return out
+    }
+
     /** Kulaté tlačítko s ikonou uprostřed (žlutá ikona = zapnuto). */
     fun circleIcon(ctx: Context, res: Int, on: Boolean, sizeDp: Int = 42, bg: Int = 0xE62C2C2C.toInt()): Drawable {
         val ic = icon(ctx, res, if (on) ACCENT else Color.WHITE)

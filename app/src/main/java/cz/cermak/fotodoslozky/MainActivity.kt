@@ -392,6 +392,7 @@ class MainActivity : ComponentActivity() {
         lockLabel = findViewById(R.id.lock_label)
         updatePill = findViewById(R.id.update_pill)
         palmLabel = findViewById(R.id.palm_label)
+        palmLabel.text = Ui.inline(palmLabel, palmLabel.text.toString())
         updatePill.setOnClickListener { onUpdatePill() }
         torchBtn = findViewById(R.id.torch)
         settingsBtn = findViewById(R.id.settings)
@@ -1188,7 +1189,7 @@ class MainActivity : ComponentActivity() {
         if (torchOn) parts += "🔦"
         if (mode == Mode.PHOTO && hdrAvailable && prefs.getBoolean(KEY_HDR, false)) parts += "HDR"
         val open = quickBar.visibility == View.VISIBLE
-        quickActive.text = if (open) "" else parts.joinToString(" ")
+        quickActive.text = if (open) "" else Ui.inline(quickActive, parts.joinToString(" "))
         quickActive.visibility = if (quickActive.text.isEmpty()) View.GONE else View.VISIBLE
     }
 
@@ -2180,7 +2181,7 @@ class MainActivity : ComponentActivity() {
     private fun say(text: String, keep: Boolean = false) {
         ui.removeCallbacks(fadeMessage)
         lastText.animate().cancel()
-        lastText.text = text
+        lastText.text = Ui.inline(lastText, text)
         lastText.alpha = 1f
         lastText.visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
         if (text.isNotEmpty() && !keep) ui.postDelayed(fadeMessage, 3000)
@@ -3739,7 +3740,7 @@ class MainActivity : ComponentActivity() {
             gravity = Gravity.CENTER_VERTICAL
             compoundDrawablePadding = dp(12)
             setCompoundDrawablesRelative(
-                Ui.icon(this@MainActivity, R.drawable.ic_cloud, ACCENT, 22), null,
+                Ui.icon(this@MainActivity, R.drawable.ic_server, ACCENT, 22), null,
                 Ui.icon(this@MainActivity, R.drawable.ic_chevron, Ui.TEXT2, 20), null
             )
             background = Ui.round(this@MainActivity, Ui.SURFACE2, 16)
@@ -3974,7 +3975,7 @@ class MainActivity : ComponentActivity() {
             val vDel = vBtn("").apply { Ui.barButton(this, R.drawable.ic_trash, "Smazat") }
             val vMove = vBtn("").apply { Ui.barButton(this, R.drawable.ic_move, "Přesun") }
             val vSkip = vBtn("").apply { Ui.barButton(this, R.drawable.ic_cloud_off, "Neodesílat") }
-            val vSend = vBtn("").apply { Ui.barButton(this, R.drawable.ic_cloud, if (showSent) "Odeslat znovu" else "Odeslat hned", ACCENT) }
+            val vSend = vBtn("").apply { Ui.barButton(this, R.drawable.ic_cloud, if (showSent) "Odeslat znovu" else "Odeslat", ACCENT) }
             val vClose = vBtn("").apply { Ui.barButton(this, R.drawable.ic_close, "Zavřít") }
             val vShare = vBtn("").apply { Ui.barButton(this, R.drawable.ic_share, "Sdílet") }
             vShare.setOnClickListener {
@@ -4007,7 +4008,7 @@ class MainActivity : ComponentActivity() {
             root.addView(title, android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
             // náhled otevřený z focení: vpravo nahoře přechod do Galerie na stejnou fotku
             val vGallery = TextView(this).apply {
-                Ui.barButton(this, R.drawable.ic_grid, "Galerie")
+                Ui.barButton(this, R.drawable.ic_photo, "Galerie")
                 contentDescription = "Otevřít galerii"
                 setPadding(dp(12), dp(8), dp(12), dp(8))
                 visibility = if (onGallery != null) View.VISIBLE else View.GONE
@@ -4672,7 +4673,7 @@ class MainActivity : ComponentActivity() {
         val toSend = SyncStore.pending.value ?: 0
         if (serverReady && toSend > 0) t += " · ☁ $toSend"
         if (p > 0) t += " · ukládám $p"
-        countText.text = t
+        countText.text = Ui.inline(countText, t)
     }
 
     private fun blink() {
@@ -4767,7 +4768,7 @@ class MainActivity : ComponentActivity() {
         val refresh: () -> Unit = { sums.forEach { (tv, f) -> tv.text = f() } }
         row(R.drawable.ic_folder, "Ukládání", ::summaryStorage) { showStorageSettings(refresh) }
         row(R.drawable.ic_server, "Servery", ::summaryServers) { showServerSettings() }
-        row(R.drawable.ic_photo, "Fotky", ::summaryPhoto) { showPhotoSettings(refresh) }
+        row(R.drawable.ic_camera, "Fotky", ::summaryPhoto) { showPhotoSettings(refresh) }
         row(R.drawable.ic_video, "Video", ::summaryVideo) { showVideoSettings(refresh) }
         row(R.drawable.ic_hand, "Ovládání", ::summaryControls) { showControlSettings(refresh) }
         list.addView(Ui.section(this, "Rychlé volby"))
@@ -4781,7 +4782,7 @@ class MainActivity : ComponentActivity() {
         gpsSwitchRow(list)
         // videa ze serveru: ve výchozím stavu jen přes Wi-Fi (šetří data)
         switchRow(R.drawable.ic_video, "Přehrávat videa ze serveru i přes mobilní data", KEY_REMOTE_VIDEO_DATA) { }
-        row(R.drawable.ic_move, "Přenést nastavení", { "Do souboru a z něj – pro druhý telefon (bez hesel)" }) { showTransferSettings() }
+        row(R.drawable.ic_transfer, "Přenést nastavení", { "Do souboru a z něj – pro druhý telefon (bez hesel)" }) { showTransferSettings() }
         list.addView(Ui.section(this, "Aplikace"))
         row(R.drawable.ic_info, "O aplikaci", { "Foto do složky ${versionName()} · aktualizace" }) { showAbout() }
 
@@ -4818,7 +4819,7 @@ class MainActivity : ComponentActivity() {
         adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, items)
         setSelection(sel.coerceIn(0, items.size - 1))
     }
-    private fun sCheck(t: String, on: Boolean) = CheckBox(this).apply { text = t; isChecked = on }
+    private fun sCheck(t: String, on: Boolean) = CheckBox(this).apply { text = Ui.inline(this, t); isChecked = on }
 
     private fun showStorageSettings(onClosed: () -> Unit) = categoryDialog("Ukládání", onClosed) { box ->
         val folderInfo = sNote("Složka v telefonu: " + (treeDir()?.name ?: "nevybraná"))
