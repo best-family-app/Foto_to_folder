@@ -516,6 +516,8 @@ class MainActivity : ComponentActivity() {
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         keepNavBar(window, preview.parent as View)
+        (preview.parent as View).addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> v.post { placePreview() } }
+        onBackPressedDispatcher.addCallback(this, moreBack)
 
         setupShutter()
         // ťuknutí kamkoli do poloviny (podklad je rodič textu)
@@ -788,6 +790,7 @@ class MainActivity : ComponentActivity() {
         ui.removeCallbacks(qrTick)
         level.stop()
         cancelCountdown()
+        hideMoreModes()
         bursting = false
         super.onPause()
     }
@@ -1170,27 +1173,86 @@ class MainActivity : ComponentActivity() {
 
     private fun availableModes(): List<Mode> = Mode.entries.filter { it != Mode.NIGHT || nightAvailable }
 
+    /** Režimy v panelu DALŠÍ; v řádku zůstávají jen ty hlavní, aby se vešly celé. */
+    private fun moreModes(): List<Mode> = listOf(Mode.PRO, Mode.NIGHT, Mode.PANO).filter { it in availableModes() }
+
     private fun rebuildModeRow() {
-        val modes = availableModes()
-        if (modeRow.childCount == modes.size && modeRow.tag == modes) {
-            updateModeUi()
-            return
-        }
-        modeRow.removeAllViews()
-        modeRow.tag = modes
-        for (m in modes) {
-            modeRow.addView(TextView(this).apply {
-                text = m.label
-                tag = m
+        if (modeRow.childCount == 0) {
+            fun item(t: Any, label: String, click: () -> Unit) = modeRow.addView(TextView(this).apply {
+                text = label
+                tag = t
                 gravity = Gravity.CENTER
                 textSize = 15f
                 setTextColor(Color.WHITE)
                 setPadding(dp(14), 0, dp(14), 0)
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT)
-                setOnClickListener { setMode(m) }
+                setOnClickListener { click() }
             })
+            for (m in listOf(Mode.PORTRAIT, Mode.PHOTO, Mode.VIDEO)) item(m, m.label) { setMode(m) }
+            item(MORE, "DALŠÍ") { showMoreModes() }
         }
         updateModeUi()
+    }
+
+    private var morePanel: View? = null
+    private val moreBack = object : androidx.activity.OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() { hideMoreModes() }
+    }
+
+    /** Panel nad řádkem režimů; zavře se výběrem, ťuknutím mimo nebo Zpět. */
+    private fun showMoreModes() {
+        if (morePanel != null) { hideMoreModes(); return }
+        if (recording != null || countdown != null || series != null || pano != null) return
+        val root = preview.parent as android.widget.FrameLayout
+        val box = LinearLayout(this).apply {
+            background = Ui.round(this@MainActivity, 0xF52A2A2D.toInt(), 22)
+            setPadding(dp(6), dp(8), dp(6), dp(8))
+            isClickable = true
+        }
+        for (m in moreModes()) box.addView(TextView(this).apply {
+            val on = m == mode
+            Ui.barButton(this, when (m) { Mode.PRO -> R.drawable.ic_pro; Mode.NIGHT -> R.drawable.ic_night; else -> R.drawable.ic_pano },
+                m.label, if (on) ACCENT else Color.WHITE)
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(4), dp(10), dp(4), dp(8))
+            setOnClickListener { hideMoreModes(); setMode(m) }
+        }, LinearLayout.LayoutParams(dp(88), -2))
+        val cover = android.widget.FrameLayout(this)
+        cover.setOnClickListener { hideMoreModes() }
+        // spodní okraj panelu těsně nad řádkem režimů
+        val a = IntArray(2); val b = IntArray(2)
+        root.getLocationInWindow(a); modeScroll.getLocationInWindow(b)
+        val below = root.height - root.paddingBottom - (b[1] - a[1])
+        cover.addView(box, android.widget.FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
+            marginEnd = dp(12)
+            bottomMargin = below + dp(6)
+        })
+        root.addView(cover, android.widget.FrameLayout.LayoutParams(-1, -1))
+        morePanel = cover
+        moreBack.isEnabled = true
+    }
+
+    private fun hideMoreModes() {
+        morePanel?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
+        morePanel = null
+        moreBack.isEnabled = false
+    }
+
+    /** Obraz 4:3 se posune nahoru pod záhlaví, aby zoom ležel pod ním; 16:9 zůstává na střed. */
+    private fun placePreview() {
+        val root = preview.parent as? android.widget.FrameLayout ?: return
+        val h = root.height - root.paddingTop - root.paddingBottom
+        val w = root.width - root.paddingLeft - root.paddingRight
+        if (h <= 0 || w <= 0) return
+        val head = findViewById<View>(R.id.folder_box)
+        val top = (head.parent as View).top + head.bottom
+        // vrstvy nad obrazem se zkrátí zespodu stejně → souřadnice dál sedí
+        val cut = if (is169() || top <= 0) 0 else (h - w * 4 / 3 - 2 * top).coerceAtLeast(0)
+        for (v in listOf<View>(preview, grid, level, faceOverlay, busyImage, panoView, countdownText)) {
+            val lp = v.layoutParams as android.widget.FrameLayout.LayoutParams
+            if (lp.bottomMargin != cut) { lp.bottomMargin = cut; v.layoutParams = lp }
+        }
     }
 
     private fun setMode(m: Mode) {
@@ -1220,7 +1282,12 @@ class MainActivity : ComponentActivity() {
     private fun updateModeUi() {
         for (i in 0 until modeRow.childCount) {
             val tv = modeRow.getChildAt(i) as TextView
-            val sel = tv.tag == mode
+            val inMore = mode in moreModes()
+            if (tv.tag == MORE) {
+                tv.text = if (inMore) "${mode.label} ▾" else "DALŠÍ"
+                tv.contentDescription = if (inMore) "Režim ${mode.label}, další režimy" else "Další režimy"
+            }
+            val sel = tv.tag == mode || (tv.tag == MORE && inMore)
             tv.setTextColor(if (sel) Color.WHITE else 0x99FFFFFF.toInt())
             tv.setTypeface(null, if (sel) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
         }
@@ -1235,6 +1302,7 @@ class MainActivity : ComponentActivity() {
         floatShutter.visibility = if (prefs.getBoolean(KEY_FLOAT, false) && mode != Mode.VIDEO) View.VISIBLE else View.GONE
         floatShutter.post { placeFloatShutter() }
         updateFxPanels()
+        placePreview()
         shutter.contentDescription = if (mode == Mode.VIDEO) "Nahrávat video" else "Vyfotit"
         proPanel.visibility = if (mode == Mode.PRO && caps != null) View.VISIBLE else View.GONE
         updateTopBar()
@@ -1278,6 +1346,7 @@ class MainActivity : ComponentActivity() {
         Ui.quick(hdrBtn, null, "HDR", if (hdrOn) "HDR: zapnuté" else "HDR: vypnuté", hdrOn)
         val gridOn = prefs.getBoolean(KEY_GRID, false)
         grid.visibility = if (gridOn) View.VISIBLE else View.GONE
+        placePreview()
         grid.ratio = if (is169()) 16f / 9f else 4f / 3f
         flipBtn.contentDescription = if (prefs.getBoolean(KEY_FRONT, false)) "Přepnout na zadní kameru" else "Přepnout na přední kameru"
         updateQuickToggle()
@@ -6435,6 +6504,7 @@ class MainActivity : ComponentActivity() {
         const val KEY_AUDIO = "audio"
         const val KEY_VIDEO_MODE = "videoMode"
         const val KEY_NOTIF_ASKED = "notifAsked"
+        private const val MORE = "more"
         const val KEY_MODE = "mode"
         const val KEY_TIMER = "timer"
         const val KEY_PALM = "palmGesture"
