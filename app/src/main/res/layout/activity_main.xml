@@ -54,8 +54,16 @@
         android:textStyle="bold"
         android:visibility="gone" />
 
+    <!-- vedení při panoramatu -->
+    <cz.cermak.fotodoslozky.PanoView
+        android:id="@+id/pano"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
     <!-- horní část: kam se ukládá, počítadlo, rychlá nastavení -->
     <LinearLayout
+        android:id="@+id/top_box"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="top"
@@ -195,6 +203,30 @@
             android:textSize="13sp"
             android:visibility="gone" />
 
+        <!-- přečtený QR kód; ťuknutím se ukáže celý -->
+        <TextView
+            android:id="@+id/qr_pill"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/pill"
+            android:clickable="true"
+            android:drawablePadding="8dp"
+            android:ellipsize="end"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:maxWidth="300dp"
+            android:paddingStart="14dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="14dp"
+            android:paddingBottom="8dp"
+            android:singleLine="true"
+            android:textColor="#FFD54F"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
         <TextView
             android:id="@+id/update_pill"
             android:layout_width="wrap_content"
@@ -216,6 +248,7 @@
 
     <!-- spodní část: PRO, expozice, zoom, režim, spoušť -->
     <LinearLayout
+        android:id="@+id/bottom_box"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
@@ -313,6 +346,26 @@
                 android:layout_weight="1" />
         </LinearLayout>
 
+        <!-- efekty portrétu a barvy; obsah doplní aplikace -->
+        <LinearLayout
+            android:id="@+id/portrait_panel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp"
+            android:orientation="vertical"
+            android:visibility="gone" />
+
+        <LinearLayout
+            android:id="@+id/filter_panel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp"
+            android:background="@drawable/dark_pill"
+            android:orientation="vertical"
+            android:paddingTop="8dp"
+            android:paddingBottom="6dp"
+            android:visibility="gone" />
+
         <!-- lišta rychlých voleb (otevírá ⠿ vpravo u zoomu) -->
         <LinearLayout
             android:id="@+id/quick_bar"
@@ -358,6 +411,14 @@
 
                     <TextView
                         android:id="@+id/res_btn"
+                        style="@style/QuickBarButton" />
+
+                    <TextView
+                        android:id="@+id/filter_btn"
+                        style="@style/QuickBarButton" />
+
+                    <TextView
+                        android:id="@+id/scan_btn"
                         style="@style/QuickBarButton" />
 
                     <TextView
@@ -526,6 +587,7 @@
                 android:focusable="true">
 
                 <FrameLayout
+                    android:id="@+id/thumb_inner"
                     android:layout_width="66dp"
                     android:layout_height="64dp"
                     android:layout_gravity="center">
@@ -555,6 +617,18 @@
                         android:textStyle="bold"
                         android:visibility="gone" />
                 </FrameLayout>
+
+                <!-- při nahrávání videa: vyfotit snímek -->
+                <View
+                    android:id="@+id/snap_btn"
+                    android:layout_width="50dp"
+                    android:layout_height="50dp"
+                    android:layout_gravity="center"
+                    android:background="@drawable/shutter"
+                    android:clickable="true"
+                    android:contentDescription="Vyfotit při nahrávání"
+                    android:focusable="true"
+                    android:visibility="gone" />
             </FrameLayout>
 
             <View
@@ -614,4 +688,15 @@
                 android:orientation="horizontal" />
         </HorizontalScrollView>
     </LinearLayout>
+
+    <!-- posuvná spoušť (Nastavení → Ovládání → Spoušť) -->
+    <View
+        android:id="@+id/float_shutter"
+        android:layout_width="64dp"
+        android:layout_height="64dp"
+        android:background="@drawable/shutter"
+        android:clickable="true"
+        android:contentDescription="Vyfotit, posuvná spoušť"
+        android:focusable="true"
+        android:visibility="gone" />
 </FrameLayout>
