@@ -3,12 +3,17 @@
 Android aplikace: živý náhled kamery, každé klepnutí na spoušť (nebo tlačítko hlasitosti) uloží fotku nebo video rovnou do vybrané složky – bez potvrzování.
 
 ## Funkce
-- **Režimy PRO · NOC · FOTO · PORTRÉT · VIDEO** – NOC a rozmazání pozadí v Portrétu přes rozšíření telefonu (kde je podporuje), jinak Portrét softwarově (ML Kit); PRO = ruční ISO, čas, ostření, vyvážení bílé
+- **Režimy PRO · NOC · FOTO · PORTRÉT · VIDEO · PANORAMA** – NOC a rozmazání pozadí v Portrétu přes rozšíření telefonu (kde je podporuje), jinak Portrét softwarově (ML Kit); PRO = ruční ISO, čas, ostření, vyvážení bílé
 - **Video** MP4 se zvukem, volba 24/30/60 fps a stabilizace podle telefonu, plynulý zoom při nahrávání
 - **Spoušť** – podržení = rychlé video nebo sériové snímky, samospoušť 2/5/10 s, HDR (kde je podporováno)
 - **Zoom** – roztažením prstů, tlačítky 0,6× / 1× / 2× / 3× / 5× / 10× (podle čoček telefonu), podržením tlačítka posuvník
 - **Ostření a expozice** – ťuknutím do obrazu zaostří a změří světlo (jen uvnitř obrazu), posuvník ☀ upraví jas, podržením zámek AE/AF
 - **Obličeje** – průběžné ostření a měření světla na obličej (rozpoznání v kameře telefonu), ťuknutím výběr jiného
+- **Portrét** – efekty Rozostření, Barevný bod, High-key, Low-key, Barevné pozadí; intenzita rozmazání, pokud ji telefon umí
+- **Panorama** – pomalým otáčením telefonu do strany, skládá se z náhledu kamery
+- **Filtry a barvy** – hotové filtry, teplota, kontrast a sytost s živým náhledem
+- **Skenování dokumentů** – vyrovnání okrajů, uložení jako PDF nebo fotky (Služby Google Play); **QR kódy** přímo v náhledu
+- **Posuvná a rychlá spoušť**, časovač s 1–7 fotkami, focení při nahrávání videa, ztmavení displeje při nahrávání
 - **Blesk** vyp / auto / zap, **Světlo** (svítilna i při videu)
 - **Poměr stran** 4:3 / 16:9, **mřížka** třetin, **vodováha**, **přední / zadní** kamera
 - **Odesílání na server** – víc serverových profilů (SMB / FTP / FTPS / SFTP), Nastavení → Servery…; vše se ukládá do složky v telefonu, na server se odesílá jen ručně: ⇪ Odeslat otevře seznam neodeslaných souborů (odeslat / zrušit jednotlivě nebo vše, volitelně jen přes Wi-Fi a smazání po odeslání; při chybě přihlášení se nic neopakuje)
