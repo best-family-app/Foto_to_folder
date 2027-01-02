@@ -1,2 +1,4 @@
-Ostření: ťukni do náhledu a žlutý rámeček se místa drží a ostří na něj, i když pohneš telefonem. Ťuknutím do rámečku ho zrušíš (Nastavení → Ovládání → Ostření).
-Nová ikona Galerie – obrázek s horami a sluncem.
+Nový režim PANORAMA. PORTRÉT: efekty Barevný bod, High-key, Low-key a Barevné pozadí, intenzita rozmazání (když ji telefon umí).
+Filtry a barvy, skenování dokumentů do PDF nebo fotek, čtení QR kódů v náhledu.
+Posuvná spoušť, rychlá spoušť, časovač s více fotkami, volba tlačítek hlasitosti.
+VIDEO: vyfocení snímku při nahrávání, ztmavení displeje. Selfie uložené jako v náhledu. Volba, co si pamatovat po zavření.

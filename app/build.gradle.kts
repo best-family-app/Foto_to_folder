@@ -11,8 +11,8 @@ android {
         applicationId = "cz.cermak.fotodoslozky"
         minSdk = 26
         targetSdk = 35
-        versionCode = 76
-        versionName = "1.41"
+        versionCode = 77
+        versionName = "1.42"
         // jen 64bitové ARM procesory (všechny současné Samsungy) – APK výrazně menší
         ndk {
             abiFilters.add("arm64-v8a")
@@ -95,6 +95,10 @@ dependencies {
     implementation("androidx.media3:media3-ui:1.4.1")
     // softwarový portrét: rozpoznání osoby (model je součástí aplikace)
     implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
+    // čtení QR kódů (model je součástí aplikace)
+    implementation("com.google.mlkit:barcode-scanning:17.3.0")
+    // skenování dokumentů (okno zajišťují Služby Google Play)
+    implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0-beta1")
     // focení gestem (otevřená dlaň)
     implementation("com.google.mediapipe:tasks-vision:0.10.14")
 }
