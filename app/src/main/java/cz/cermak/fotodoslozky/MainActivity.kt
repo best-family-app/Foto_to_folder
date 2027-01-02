@@ -4864,6 +4864,274 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private class MenuRow(val icon: Int, val title: String, val info: String, val run: () -> Unit)
+
+    private fun filesWord(n: Int) = if (n == 1) "1 soubor" else if (n in 2..4) "$n soubory" else "$n souborů"
+
+    /** Nabídka rozbalená pod [anchor] ve stejné šířce. */
+    private fun dropMenu(anchor: View, rows: List<MenuRow>) {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Ui.round(this@MainActivity, 0xFF3A3A3E.toInt(), 16)
+            setPadding(0, dp(6), 0, dp(6))
+        }
+        val pop = android.widget.PopupWindow(col, anchor.width, -2, true)
+        for (r in rows) col.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(54)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            addView(android.widget.ImageView(this@MainActivity).apply {
+                setImageDrawable(Ui.icon(this@MainActivity, r.icon, ACCENT, 24))
+            }, LinearLayout.LayoutParams(dp(24), dp(24)))
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), 0, 0, 0)
+                addView(TextView(this@MainActivity).apply { text = r.title; textSize = 16f; setTextColor(Color.WHITE) })
+                if (r.info.isNotEmpty()) addView(TextView(this@MainActivity).apply { text = r.info; textSize = 12.5f; setTextColor(Ui.TEXT2) })
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { pop.dismiss(); r.run() }
+        })
+        pop.elevation = dp(8).toFloat()
+        // průhledné pozadí: ťuknutí mimo nebo Zpět nabídku zavře
+        pop.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0))
+        runCatching { pop.showAsDropDown(anchor, 0, dp(4)) }
+    }
+
+    private var undoPop: android.widget.PopupWindow? = null
+
+    /** Proužek dole v okně, kde leží [host]: „text · Vrátit“, po 6 s zmizí. */
+    private fun undoBar(host: View, text: String, onUndo: () -> Unit) {
+        runCatching { undoPop?.dismiss() }
+        undoPop = null
+        if (!host.isAttachedToWindow) return
+        val bar = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = Ui.round(this@MainActivity, 0xFF3A3A3E.toInt(), 16)
+        }
+        val pop = android.widget.PopupWindow(bar, resources.displayMetrics.widthPixels - dp(48), -2, false)
+        bar.addView(TextView(this).apply {
+            this.text = text; textSize = 15f; setTextColor(Color.WHITE)
+            setPadding(dp(16), dp(14), dp(8), dp(14))
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        bar.addView(TextView(this).apply {
+            this.text = "Vrátit"; textSize = 15f; setTextColor(ACCENT)
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            setOnClickListener { runCatching { pop.dismiss() }; onUndo() }
+        })
+        pop.elevation = dp(8).toFloat()
+        undoPop = pop
+        runCatching { pop.showAtLocation(host, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, dp(110)) }
+        // okno pod proužkem se zavřelo → proužek s ním
+        host.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {}
+            override fun onViewDetachedFromWindow(v: View) {
+                v.removeOnAttachStateChangeListener(this)
+                runCatching { pop.dismiss() }
+            }
+        })
+        ui.postDelayed({ if (undoPop === pop) { undoPop = null; runCatching { pop.dismiss() } } }, 6000)
+    }
+
+    /** Koš: smazané soubory, kolik dní zbývá, Obnovit / Odstranit / Vysypat koš. */
+    private fun showTrash(onDone: () -> Unit) {
+        val tree = treeUri() ?: return
+        val dlg = android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val list = ArrayList<Trash.Entry>()
+        val selected = linkedSetOf<String>()
+        val thumbs = bitmapCache()
+        var busy = false
+        var changed = false
+        var open = true
+
+        fun label(size: Float, color: Int = Color.WHITE) = TextView(this).apply { textSize = size; setTextColor(color) }
+        val info = label(13.5f, Ui.TEXT2).apply {
+            setPadding(dp(16), dp(4), dp(8), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        }
+        val all = label(14f, ACCENT).apply { setPadding(dp(12), dp(8), dp(16), dp(10)) }
+        val empty = label(15f, Ui.TEXT2).apply { gravity = Gravity.CENTER; text = "Načítám…"; setPadding(dp(32), 0, dp(32), 0) }
+        val grid = android.widget.GridView(this).apply {
+            numColumns = 3
+            verticalSpacing = dp(3)
+            horizontalSpacing = dp(3)
+            stretchMode = android.widget.GridView.STRETCH_COLUMN_WIDTH
+            setPadding(dp(8), 0, dp(8), dp(8))
+            clipToPadding = false
+            selector = android.graphics.drawable.ColorDrawable(0)
+        }
+        fun bar(res: Int, t: String) = label(12f).apply {
+            Ui.barButton(this, res, t)
+            setPadding(dp(8), dp(10), dp(8), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        }
+        val btnBack = bar(R.drawable.ic_restore, "Obnovit")
+        val btnErase = bar(R.drawable.ic_erase, "Odstranit")
+        val selBar = LinearLayout(this).apply { addView(btnBack); addView(btnErase) }
+        val emptyBtn = label(15f).apply {
+            text = "Vysypat koš"
+            gravity = Gravity.CENTER
+            background = Ui.round(this@MainActivity, Ui.SURFACE2, 22)
+        }
+
+        fun days(n: Long) = if (n <= 1L) "1 den" else if (n in 2L..4L) "$n dny" else "$n dní"
+        fun update() {
+            info.text = if (list.isEmpty()) "Smazané soubory tu zůstanou ${Trash.KEEP_DAYS} dní."
+            else if (selected.isNotEmpty()) "Vybráno: ${selected.size}"
+            else "${filesWord(list.size)} · ${fmtSize(list.sumOf { it.size })}\nPo ${Trash.KEEP_DAYS} dnech se odstraní samy."
+            all.visibility = if (list.isEmpty()) View.GONE else View.VISIBLE
+            all.text = if (selected.size == list.size) "Zrušit výběr" else "Vybrat vše"
+            selBar.visibility = if (selected.isEmpty()) View.GONE else View.VISIBLE
+            emptyBtn.visibility = if (selected.isEmpty() && list.isNotEmpty()) View.VISIBLE else View.GONE
+            selBar.alpha = if (busy) 0.4f else 1f
+        }
+
+        class H(val img: android.widget.ImageView, val check: TextView, val days: TextView, val kind: TextView) { var key = "" }
+        val adapter = object : android.widget.BaseAdapter() {
+            override fun getCount() = list.size
+            override fun getItem(p: Int) = list[p]
+            override fun getItemId(p: Int) = p.toLong()
+            override fun getView(p: Int, old: View?, parent: android.view.ViewGroup): View {
+                val e = list[p]
+                val v = old ?: android.widget.FrameLayout(this@MainActivity).apply {
+                    setBackgroundColor(Ui.SURFACE2)
+                    val img = android.widget.ImageView(this@MainActivity).apply { scaleType = android.widget.ImageView.ScaleType.CENTER_CROP }
+                    val check = TextView(this@MainActivity)
+                    fun tag() = label(11f).apply { setBackgroundColor(0x99000000.toInt()); setPadding(dp(5), dp(1), dp(5), dp(1)) }
+                    val d = tag(); val k = tag()
+                    addView(img, android.widget.FrameLayout.LayoutParams(-1, -1))
+                    addView(check, android.widget.FrameLayout.LayoutParams(dp(24), dp(24), Gravity.TOP or Gravity.END).apply { setMargins(0, dp(6), dp(6), 0) })
+                    addView(d, android.widget.FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START))
+                    addView(k, android.widget.FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
+                    layoutParams = android.widget.AbsListView.LayoutParams(-1, (resources.displayMetrics.widthPixels - dp(22)) / 3)
+                    tag = H(img, check, d, k)
+                }
+                val h = v.tag as H
+                val k = e.uri.toString()
+                val on = k in selected
+                h.check.setBackgroundResource(if (on) R.drawable.check_on else R.drawable.check_off)
+                h.img.alpha = if (on) 0.6f else 1f
+                val left = days(Trash.daysLeft(e.box, Trash.today()) ?: Trash.KEEP_DAYS)
+                h.days.text = left
+                h.kind.text = if (e.isVideo) "▶" else "PDF"
+                h.kind.visibility = if (e.isVideo || MediaLoader.isPdf(e.uri)) View.VISIBLE else View.GONE
+                v.contentDescription = "${e.name}, zbývá $left" + (if (on) ", vybráno" else "")
+                h.key = k
+                val b = thumbs.get(k)
+                h.img.setImageBitmap(b)
+                if (b == null) thumbExecutor.execute {
+                    if (!open || h.key != k) return@execute
+                    val nb = runCatching { MediaLoader.loadThumb(this@MainActivity, e.uri, e.isVideo, dp(120)) }.getOrNull() ?: return@execute
+                    thumbs.put(k, nb)
+                    runOnUiThread { if (h.key == k) h.img.setImageBitmap(nb) }
+                }
+                return v
+            }
+        }
+        grid.adapter = adapter
+
+        fun load(say: String? = null) {
+            ioExecutor.execute {
+                runCatching { Trash.expire(this, tree) }
+                val l = Trash.list(this, tree)
+                runOnUiThread {
+                    hideMoveProgress()
+                    busy = false
+                    list.clear(); list.addAll(l ?: emptyList())
+                    selected.retainAll(list.map { it.uri.toString() }.toSet())
+                    empty.text = if (l == null) "Koš nejde přečíst." else "Koš je prázdný."
+                    adapter.notifyDataSetChanged()
+                    update()
+                    if (say != null) Toast.makeText(this, say, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        fun picked() = list.filter { it.uri.toString() in selected }
+        fun erase(what: List<Trash.Entry>, question: String, yes: String) {
+            if (busy || what.isEmpty()) return
+            AlertDialog.Builder(this)
+                .setMessage("$question Nejde to vrátit." )
+                .setPositiveButton(yes) { _, _ ->
+                    if (busy) return@setPositiveButton
+                    busy = true; changed = true
+                    update()
+                    ioExecutor.execute {
+                        val gone = Trash.remove(this, tree, what).size
+                        runOnUiThread { load("Odstraněno: $gone" + (if (gone < what.size) ", nepodařilo se: ${what.size - gone}" else "")) }
+                    }
+                }
+                .setNegativeButton("Ponechat", null)
+                .show()
+        }
+        btnBack.setOnClickListener {
+            val what = picked()
+            if (busy || what.isEmpty()) return@setOnClickListener
+            busy = true; changed = true
+            update()
+            ioExecutor.execute {
+                val r = Trash.restore(this, tree, what) { d -> if (what.size >= 20) runOnUiThread { showMoveProgress(d, what.size) } }
+                runOnUiThread { load("Obnoveno: ${r.moved.size}" + (if (r.failed > 0) ", nepodařilo se: ${r.failed}" else "")) }
+            }
+        }
+        btnErase.setOnClickListener {
+            val what = picked()
+            erase(what, "Odstranit z telefonu ${if (what.size == 1) "soubor ${what[0].name}" else filesWord(what.size)}?", "Odstranit")
+        }
+        emptyBtn.setOnClickListener { erase(list.toList(), "Vysypat koš a odstranit z telefonu ${filesWord(list.size)}?", "Vysypat") }
+        all.setOnClickListener {
+            if (busy) return@setOnClickListener
+            if (selected.size == list.size) selected.clear() else selected.addAll(list.map { it.uri.toString() })
+            adapter.notifyDataSetChanged(); update()
+        }
+        grid.setOnItemClickListener { _, _, p, _ ->
+            val k = list.getOrNull(p)?.uri?.toString()
+            if (k != null && !busy) {
+                if (!selected.add(k)) selected.remove(k)
+                adapter.notifyDataSetChanged(); update()
+            }
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xFF121214.toInt())
+            addView(LinearLayout(this@MainActivity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(28), dp(8), 0)
+                addView(label(18f).apply {
+                    text = "Koš"
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                    setPadding(dp(16), dp(10), dp(4), dp(6))
+                    layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                })
+                addView(TextView(this@MainActivity).apply {
+                    setCompoundDrawables(Ui.icon(this@MainActivity, R.drawable.ic_close, Color.WHITE, 24), null, null, null)
+                    contentDescription = "Zavřít"
+                    setPadding(dp(12), dp(12), dp(12), dp(12))
+                    setOnClickListener { dlg.dismiss() }
+                })
+            })
+            addView(LinearLayout(this@MainActivity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(info); addView(all)
+            })
+            addView(android.widget.FrameLayout(this@MainActivity).apply {
+                addView(grid, android.widget.FrameLayout.LayoutParams(-1, -1))
+                addView(empty, android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
+            }, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(selBar, LinearLayout.LayoutParams(-1, -2))
+            addView(emptyBtn, LinearLayout.LayoutParams(-1, dp(48)).apply { setMargins(dp(12), dp(8), dp(12), dp(12)) })
+        }
+        grid.emptyView = empty
+        dlg.setContentView(root)
+        dlg.setOnDismissListener { open = false; if (changed) { onDone(); refreshPending(); refreshFolderCount() } }
+        dlg.show()
+        dlg.window?.let { w -> keepNavBar(w, root) }
+        update()
+        load()
+    }
+
     /** Najde (a případně vytvoří) podsložku podle relativní cesty „A/B“. */
     private fun dirFor(tree: DocumentFile, rel: String, create: Boolean): DocumentFile? {
         var dir = tree
@@ -5233,27 +5501,18 @@ class MainActivity : ComponentActivity() {
             setPadding(dp(3), dp(3), dp(3), dp(3))
             addView(tabTodo); addView(tabSent)
         }
-        // „Na serveru“ otevírá jinou obrazovku → samostatný řádek se šipkou, ne záložka
-        val serverRow = TextView(this).apply {
-            text = "Procházet server"
-            textSize = 14f
+        // „Další“ – rozbalovací nabídka: Přesunout sem, Procházet server, Poslední odeslání, Koš
+        val moreRow = TextView(this).apply {
+            text = "Další"
+            textSize = 15f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER_VERTICAL
-            compoundDrawablePadding = dp(8)
-            setCompoundDrawablesRelative(Ui.icon(this@MainActivity, R.drawable.ic_server, ACCENT, 22), null, null, null)
+            setCompoundDrawablesRelative(null, null, Ui.icon(this@MainActivity, R.drawable.ic_expand, ACCENT, 22), null)
             background = Ui.round(this@MainActivity, Ui.SURFACE2, 16)
-            setPadding(dp(12), dp(12), dp(8), dp(12))
+            setPadding(dp(16), dp(12), dp(14), dp(12))
+            contentDescription = "Další možnosti, rozbalit"
         }
-        val moveInRow = TextView(this).apply {
-            text = "Přesunout sem"
-            textSize = 14f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER_VERTICAL
-            compoundDrawablePadding = dp(8)
-            setCompoundDrawablesRelative(Ui.icon(this@MainActivity, R.drawable.ic_move_in, ACCENT, 22), null, null, null)
-            background = Ui.round(this@MainActivity, Ui.SURFACE2, 16)
-            setPadding(dp(12), dp(12), dp(8), dp(12))
-        }
+        var trashCount = 0
         val tabWrap = android.widget.FrameLayout(this).apply {
             setPadding(dp(16), dp(4), dp(16), dp(8))
             addView(tabRow)
@@ -5319,7 +5578,9 @@ class MainActivity : ComponentActivity() {
             val sentView = showSent
             ioExecutor.execute {
                 val list = SyncStore.scan(this, listId(), sentView)
+                val inTrash = treeUri()?.let { Trash.list(this, it) }?.size ?: 0
                 runOnUiThread {
+                    trashCount = inTrash
                     allItems.clear(); allItems.addAll(list)
                     sending.retainAll(list.map { it.uri.toString() }.toSet())
                     refilter()
@@ -5371,35 +5632,53 @@ class MainActivity : ComponentActivity() {
             refilter()
         }
 
-        /** Smazat z telefonu natrvalo (s potvrzením). [after] se zavolá po smazání. */
-        fun deleteItems(list0: List<SyncStore.Item>, after: () -> Unit = {}) {
+        /** Smazat = přesunout do koše (jde vrátit). [after] se zavolá po přesunu, [host] = kde ukázat „Vrátit“. */
+        fun deleteItems(list0: List<SyncStore.Item>, host: View = grid, after: () -> Unit = {}) {
             val list = list0.filter { it.uri.toString() !in sending }
             if (list.isEmpty()) {
                 Toast.makeText(this, "Soubory se právě odesílají – nejde je smazat", Toast.LENGTH_SHORT).show()
                 return
             }
-            val word = if (list.size == 1) "soubor ${list[0].name}" else "${list.size} souborů"
-            AlertDialog.Builder(this)
-                .setMessage("Smazat $word z telefonu? Smazání nejde vrátit.")
-                .setPositiveButton("Smazat") { _, _ ->
-                    ioExecutor.execute {
-                        val deleted = list.filter {
-                            runCatching { android.provider.DocumentsContract.deleteDocument(contentResolver, it.uri) }.getOrDefault(false)
-                        }
-                        runOnUiThread {
-                            removeLocal(deleted)
-                            val failed = list.size - deleted.size
-                            Toast.makeText(
-                                this,
-                                "Smazáno: ${deleted.size}" + (if (failed > 0) ", nepodařilo se: $failed" else ""),
-                                Toast.LENGTH_SHORT
-                            ).show()
-                            after()
+            val tree = treeUri() ?: return
+            ioExecutor.execute {
+                val r = Trash.put(this, tree, list) { d ->
+                    if (list.size >= 20) runOnUiThread { showMoveProgress(d, list.size) }
+                }
+                val gone = r.moved.map { it.second.toString() }.toSet()
+                runOnUiThread {
+                    hideMoveProgress()
+                    trashCount += gone.size
+                    removeLocal(list.filter { it.uri.toString() in gone })
+                    after()
+                    if (gone.isNotEmpty()) undoBar(if (host.isAttachedToWindow) host else grid,
+                        "Přesunuto do koše" + (if (gone.size > 1) ": ${gone.size}" else "")) {
+                        ioExecutor.execute {
+                            val b = Trash.restore(this, tree, r.moved.map { it.first })
+                            runOnUiThread {
+                                if (b.failed > 0) Toast.makeText(this, "Nepodařilo se vrátit: ${b.failed} – zůstává v koši", Toast.LENGTH_LONG).show()
+                                reload()
+                                refreshPending()
+                            }
                         }
                     }
+                    val rest = list.filter { it.uri.toString() !in gone }
+                    if (rest.isNotEmpty()) AlertDialog.Builder(this)
+                        .setMessage("Do koše nejde přesunout: ${filesWord(rest.size)}. Odstranit z telefonu natrvalo?")
+                        .setPositiveButton("Odstranit") { _, _ ->
+                            ioExecutor.execute {
+                                val done = rest.filter { runCatching { DocumentsContract.deleteDocument(contentResolver, it.uri) }.getOrDefault(false) }
+                                runOnUiThread {
+                                    removeLocal(done)
+                                    Toast.makeText(this, "Odstraněno: ${done.size}" +
+                                        (if (done.size < rest.size) ", nepodařilo se: ${rest.size - done.size}" else ""), Toast.LENGTH_SHORT).show()
+                                    after()
+                                }
+                            }
+                        }
+                        .setNegativeButton("Ponechat", null)
+                        .show()
                 }
-                .setNegativeButton("Ponechat", null)
-                .show()
+            }
         }
 
         /** Přepnout „Neodesílat“: když jsou všechny označené, zrušit označení, jinak označit. Zůstávají v galerii. */
@@ -5753,7 +6032,7 @@ class MainActivity : ComponentActivity() {
             }
             vDel.setOnClickListener {
                 val it = items.getOrNull(idx) ?: return@setOnClickListener
-                deleteItems(listOf(it)) { show() }
+                deleteItems(listOf(it), root) { if (dlg.isShowing) show() }
             }
             vSkip.setOnClickListener {
                 val it = items.getOrNull(idx) ?: return@setOnClickListener
@@ -6002,17 +6281,9 @@ class MainActivity : ComponentActivity() {
         })
         box.addView(LinearLayout(this).apply {
             setPadding(dp(16), dp(4), dp(16), dp(4))
-            if (target != null) addView(serverRow, LinearLayout.LayoutParams(0, -1, 1f).apply { marginEnd = if (moveInSupported()) dp(8) else 0 })
-            if (moveInSupported()) addView(moveInRow, LinearLayout.LayoutParams(0, -1, 1f))
+            addView(moreRow, LinearLayout.LayoutParams(-1, -2))
         })
-        if (target != null) {
-            if (prefs.contains(UploadWorker.LAST_RESULT)) box.addView(TextView(this).apply {
-                text = "Poslední odeslání ›"; textSize = 13f; setTextColor(ACCENT)
-                setPadding(dp(24), dp(2), dp(24), dp(4))
-                setOnClickListener { showLastUpload() }
-            })
-            box.addView(tabWrap)
-        }
+        if (target != null) box.addView(tabWrap)
         box.addView(chipScroll)
         box.addView(selBar)
         // mřížka využije většinu výšky okna
@@ -6136,8 +6407,14 @@ class MainActivity : ComponentActivity() {
         }
         tabTodo.setOnClickListener { switchTab(false) }
         tabSent.setOnClickListener { switchTab(true) }
-        moveInRow.setOnClickListener { openMoveIn { reload() } }
-        serverRow.setOnClickListener { target?.let { showServerBrowser(it) { dlg.dismiss() } } }
+        moreRow.setOnClickListener {
+            val rows = mutableListOf<MenuRow>()
+            if (moveInSupported()) rows += MenuRow(R.drawable.ic_move_in, "Přesunout sem", "Z Fotoaparátu, Stažených a dalších složek") { openMoveIn { reload() } }
+            target?.let { t -> rows += MenuRow(R.drawable.ic_server, "Procházet server", "") { showServerBrowser(t) { dlg.dismiss() } } }
+            if (target != null && prefs.contains(UploadWorker.LAST_RESULT)) rows += MenuRow(R.drawable.ic_report, "Poslední odeslání", "") { showLastUpload() }
+            rows += MenuRow(R.drawable.ic_bin, if (trashCount > 0) "Koš ($trashCount)" else "Koš", "Smazané zůstávají ${Trash.KEEP_DAYS} dní") { showTrash { reload() } }
+            dropMenu(moreRow, rows)
+        }
 
         obsRunning = androidx.lifecycle.Observer { busy ->
             updateMainBtn()
@@ -6638,6 +6915,8 @@ class MainActivity : ComponentActivity() {
                     if (code <= currentVersionCode()) f.delete()
                 }
             }
+            // koš: soubory starší než 30 dní odstranit
+            runCatching { treeUri()?.let { Trash.expire(this, it) } }
             // seznam odeslaných: nejvýš jednou denně odebrat soubory, které už ve složce nejsou
             val now = System.currentTimeMillis()
             if (now - prefs.getLong(KEY_LAST_PRUNE, 0L) > 24 * 3600 * 1000L) {
@@ -6886,13 +7165,13 @@ class MainActivity : ComponentActivity() {
         box.addView(blockBtn)
         // stažené kopie fotek ze serveru (prohlížení Na serveru) – mažou se i samy nad 300 MB
         val cacheNote = sNote("")
-        val cacheBtn = Button(this).apply { text = "Vymazat stažené fotky ze serveru" }
-        fun showCache() { cacheNote.text = "Paměť prohlížení serveru: ${fmtSize(RemoteCache.size(this))} (nad 300 MB se nejstarší mažou samy; na serveru se nic nemaže)" }
+        val cacheBtn = Button(this).apply { text = "Odstranit stažené kopie ze serveru" }
+        fun showCache() { cacheNote.text = "Paměť prohlížení serveru: ${fmtSize(RemoteCache.size(this))} (nad 300 MB se nejstarší odstraní samy; na serveru se nic nemění)" }
         showCache()
         cacheBtn.setOnClickListener {
             RemoteCache.clear(this)
             showCache()
-            Toast.makeText(this, "Stažené kopie smazány – fotky na serveru zůstávají", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Stažené kopie odstraněny – fotky na serveru zůstávají", Toast.LENGTH_SHORT).show()
         }
         box.addView(sLabel("Paměť"))
         box.addView(cacheNote)
@@ -7047,13 +7326,13 @@ class MainActivity : ComponentActivity() {
             text = "Přijmout neověřený certifikát (self-signed)"; isChecked = cfg.trustAll
         }
         val wifi = CheckBox(this).apply { text = "Odesílat jen přes Wi-Fi"; isChecked = cfg.wifiOnly }
-        val del = CheckBox(this).apply { text = "Po odeslání smazat z telefonu"; isChecked = cfg.deleteAfter }
+        val del = CheckBox(this).apply { text = "Po odeslání odstranit z telefonu"; isChecked = cfg.deleteAfter }
         del.setOnCheckedChangeListener { cb, on ->
             if (on && !cfg.deleteAfter) AlertDialog.Builder(this)
-                .setTitle("Mazat po odeslání?")
-                .setMessage("Fotky a videa se po úspěšném odeslání smažou z telefonu. Smazání nejde vrátit.")
+                .setTitle("Odstraňovat po odeslání?")
+                .setMessage("Fotky a videa se po úspěšném odeslání odstraní z telefonu. Nepůjdou do koše a nejde je vrátit.")
                 .setPositiveButton("Zapnout", null)
-                .setNegativeButton("Nemazat") { _, _ -> cb.isChecked = false }
+                .setNegativeButton("Ponechat") { _, _ -> cb.isChecked = false }
                 .setOnCancelListener { cb.isChecked = false }
                 .show()
         }
@@ -7125,16 +7404,16 @@ class MainActivity : ComponentActivity() {
 
         if (existing != null) {
             box.addView(Button(this).apply {
-                text = "Smazat tento server"
+                text = "Odstranit tento server"
                 setOnClickListener {
                     AlertDialog.Builder(this@MainActivity)
-                        .setMessage("Smazat server „${existing.title}“? Soubory v telefonu zůstanou.")
-                        .setPositiveButton("Smazat") { _, _ ->
+                        .setMessage("Odstranit server „${existing.title}“? Soubory v telefonu zůstanou.")
+                        .setPositiveButton("Odstranit") { _, _ ->
                             ServerSettings.delete(this@MainActivity, existing.id)
                             SyncStore.forget(this@MainActivity, existing.id)
                             updateFolderLabel()
                             refreshPending()
-                            Toast.makeText(this@MainActivity, "Server smazán", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(this@MainActivity, "Server odstraněn", Toast.LENGTH_SHORT).show()
                         }
                         .setNegativeButton("Ponechat", null)
                         .show()
