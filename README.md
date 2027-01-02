@@ -13,11 +13,12 @@ Android aplikace: živý náhled kamery, každé klepnutí na spoušť (nebo tla
 - **Panorama** – pomalým otáčením telefonu do strany, skládá se z náhledu kamery
 - **Filtry a barvy** – hotové filtry, teplota, kontrast a sytost s živým náhledem
 - **Skenování dokumentů** – vyrovnání okrajů, uložení jako PDF nebo fotky (Služby Google Play); dokument v záběru se pozná sám a nabídne se sken; **QR kódy** přímo v náhledu
+- **Koš** – Smazat v galerii přesune soubor do skryté složky `.kos` uvnitř složky s fotkami; 30 dní jde obnovit, pak se odstraní sám. Odstranit maže natrvalo
 - **Přesunout sem** – opravdový přesun fotek, videí a PDF z jiných složek telefonu se zachovaným datem (Android 11+, přístup ke všem souborům)
 - **Posuvná a rychlá spoušť**, časovač s 1–7 fotkami, focení při nahrávání videa, ztmavení displeje při nahrávání
 - **Blesk** vyp / auto / zap, **Světlo** (svítilna i při videu)
 - **Poměr stran** 4:3 / 16:9, **mřížka** třetin, **vodováha**, **přední / zadní** kamera
-- **Odesílání na server** – víc serverových profilů (SMB / FTP / FTPS / SFTP), Nastavení → Servery…; vše se ukládá do složky v telefonu, na server se odesílá jen ručně: ⇪ Odeslat otevře seznam neodeslaných souborů (odeslat / zrušit jednotlivě nebo vše, volitelně jen přes Wi-Fi a smazání po odeslání; při chybě přihlášení se nic neopakuje)
+- **Odesílání na server** – víc serverových profilů (SMB / FTP / FTPS / SFTP), Nastavení → Servery…; vše se ukládá do složky v telefonu, na server se odesílá jen ručně: ⇪ Odeslat otevře seznam neodeslaných souborů (odeslat / zrušit jednotlivě nebo vše, volitelně jen přes Wi-Fi a odstranění z telefonu po odeslání; při chybě přihlášení se nic neopakuje)
 - **Fotky / K odeslání** – mřížka náhledů neodeslaných fotek a videí (bez serveru všech ve složce), prohlížení přes celou obrazovku se švihnutím a přiblížením, mazání z telefonu, hromadný výběr, odeslání vybraných
 - **Podrobnosti fotky** – švihnutím nahoru: datum, rozměry, údaje snímku, mapa (© přispěvatelé OpenStreetMap), otevření v Google Mapách; úprava názvu, data a polohy bez změny obrazu
 - **Nastavení**: složka, podsložka (i podle data), začátky názvů, rozlišení fotek, kvalita JPEG, kvalita videa (4K / Full HD / HD / SD), zvuk, vibrace
