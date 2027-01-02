@@ -13,6 +13,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Přesunout sem: opravdový přesun z jiných složek se zachováním data (zapíná uživatel v nastavení Androidu) -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
     <!-- poloha do fotek – jen když ji uživatel v Nastavení zapne -->
     <!-- poloha uložená ve fotkách: bez povolení ji Android 10+ při čtení skryje (podrobnosti, odesílání) -->
     <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
