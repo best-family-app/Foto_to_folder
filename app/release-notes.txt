@@ -1,1 +1,1 @@
-Galerie: nové Další – Přesunout sem, Procházet server, Poslední odeslání a Koš. Smazat teď přesune do koše, odkud jde soubor 30 dní obnovit. Odstranit maže natrvalo.
+Oprava: „Vrátit“ po smazání zůstane vidět i po zavření prohlížení nebo smazání poslední fotky, také nad kamerou. Rychlé dvojité ťuknutí na Smazat už nevadí.
