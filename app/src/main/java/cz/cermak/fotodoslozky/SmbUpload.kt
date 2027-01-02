@@ -1024,7 +1024,7 @@ object SyncStore {
                     }
                     val isImg = mime.startsWith("image/")
                     val isVid = mime.startsWith("video/")
-                    if (!isImg && !isVid) continue
+                    if (!isImg && !isVid && mime != "application/pdf") continue   // PDF = naskenovaný dokument
                     val size = if (it.isNull(3)) 0L else it.getLong(3)
                     if (size <= 0L) continue // právě se zapisuje
                     val uri = DocumentsContract.buildDocumentUriUsingTree(tree, id)

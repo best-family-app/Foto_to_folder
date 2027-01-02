@@ -6,10 +6,6 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
-import android.view.PixelCopy
-import android.view.SurfaceView
-import android.view.TextureView
-import android.view.ViewGroup
 import androidx.camera.view.PreviewView
 import kotlin.math.max
 
@@ -43,7 +39,7 @@ class TapTracker(
     fun start(x: Float, y: Float, box: Float): Boolean {
         stop()
         val a = area()
-        if (a.width() < 1 || a.height() < 1 || surface() == null) return false
+        if (a.width() < 1 || a.height() < 1 || PreviewGrab.surface(preview) == null) return false
         if (thread == null) {
             thread = HandlerThread("sledovani").apply { start() }
             bg = Handler(thread!!.looper)
@@ -65,36 +61,13 @@ class TapTracker(
         thread = null; bg = null
     }
 
-    /** Plocha, do které se kreslí náhled; null = nejde číst nebo je otočená (pak se nesleduje). */
-    private fun surface(): android.view.View? {
-        fun find(g: ViewGroup): android.view.View? {
-            for (i in 0 until g.childCount) {
-                val v = g.getChildAt(i)
-                if (v is TextureView || v is SurfaceView) return v
-                if (v is ViewGroup) find(v)?.let { return it }
-            }
-            return null
-        }
-        val v = find(preview) ?: return null
-        if (v is TextureView && (!v.isAvailable || !v.getTransform(null).isIdentity)) return null
-        if (v is SurfaceView && !v.holder.surface.isValid) return null
-        return v
-    }
-
     /** Volá se na hlavním vlákně. */
     private fun grab(r: Run) {
         if (r.gen != gen) return
         val b = bg ?: return
         val at = SystemClock.uptimeMillis()
         val z = zoom()
-        val v = surface()
-        val ok = when (v) {
-            is TextureView -> runCatching { v.getBitmap(r.bmp); b.post { step(r, z, at) } }.isSuccess
-            is SurfaceView -> runCatching {
-                PixelCopy.request(v, r.bmp, { res -> if (res == PixelCopy.SUCCESS) step(r, z, at) else failed(r) }, b)
-            }.isSuccess
-            else -> false
-        }
+        val ok = PreviewGrab.grab(preview, r.bmp, b) { good -> if (good) step(r, z, at) else failed(r) }
         if (!ok) failed(r)
     }
 

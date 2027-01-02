@@ -48,7 +48,7 @@ object Ui {
     /** Znaky v textu → stejné ikony jako na tlačítkách (jedna funkce = všude stejná ikona). */
     private val INLINE = mapOf(
         "✋" to R.drawable.ic_hand, "☁" to R.drawable.ic_cloud, "⚡" to R.drawable.ic_flash,
-        "⏱" to R.drawable.ic_timer, "🔦" to R.drawable.ic_torch
+        "⏱" to R.drawable.ic_timer, "🔦" to R.drawable.ic_torch, "🎨" to R.drawable.ic_filter
     )
 
     fun inline(tv: TextView, text: String): CharSequence {

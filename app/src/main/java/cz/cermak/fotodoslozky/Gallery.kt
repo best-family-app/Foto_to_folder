@@ -224,6 +224,7 @@ object MediaLoader {
     /** Fotka zmenšená tak, aby delší strana byla nejvýš [maxDim] px. */
     fun loadImage(ctx: Context, uri: Uri, maxDim: Int): Bitmap? {
         val cr = ctx.contentResolver
+        if (isPdf(uri)) return loadPdf(ctx, uri, maxDim)
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o) }
         if (o.outWidth <= 0 || o.outHeight <= 0) return null
@@ -248,6 +249,22 @@ object MediaLoader {
         if (r !== bmp) bmp.recycle()
         return r
     }
+
+    fun isPdf(uri: Uri) = uri.toString().endsWith(".pdf", ignoreCase = true)
+
+    /** První stránka naskenovaného dokumentu. */
+    private fun loadPdf(ctx: Context, uri: Uri, maxDim: Int): Bitmap? =
+        ctx.contentResolver.openFileDescriptor(uri, "r")?.use { fd ->
+            android.graphics.pdf.PdfRenderer(fd).use { r ->
+                r.openPage(0).use { pg ->
+                    val s = maxDim.toFloat() / max(pg.width, pg.height)
+                    val b = Bitmap.createBitmap((pg.width * s).toInt().coerceAtLeast(1), (pg.height * s).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+                    b.eraseColor(android.graphics.Color.WHITE)
+                    pg.render(b, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    b
+                }
+            }
+        }
 
     /** Snímek z videa. */
     fun loadVideoFrame(ctx: Context, uri: Uri, maxDim: Int): Bitmap? {

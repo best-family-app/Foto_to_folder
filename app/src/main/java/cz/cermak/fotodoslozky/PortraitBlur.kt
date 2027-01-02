@@ -23,18 +23,34 @@ object PortraitBlur {
         )
     }
 
-    /**
-     * Vrátí nový obrázek s rozmazaným pozadím, nebo null, když na snímku není osoba.
-     * [strength] 1 (slabé) … 5 (silné). Volat mimo hlavní vlákno.
-     */
-    fun apply(src: Bitmap, strength: Int): Bitmap? {
-        val w = src.width
-        val h = src.height
+    /** Kde je na fotce osoba (0…1). */
+    class Mask(private val m: FloatArray, private val mw: Int, private val mh: Int) {
+        /** Hodnoty pro řádek [y] obrázku [w] × [h] do [out] ([n] bodů přes celou šířku), okraje měkké. */
+        fun row(y: Int, w: Int, h: Int, out: FloatArray, n: Int = w) {
+            val fx = mw.toFloat() / n
+            val my = ((y + 0.5f) * mh / h - 0.5f).coerceIn(0f, (mh - 1).toFloat())
+            val y0 = my.toInt()
+            val y1 = min(y0 + 1, mh - 1)
+            val ty = my - y0
+            for (x in 0 until n) {
+                val mx = ((x + 0.5f) * fx - 0.5f).coerceIn(0f, (mw - 1).toFloat())
+                val x0 = mx.toInt()
+                val x1 = min(x0 + 1, mw - 1)
+                val tx = mx - x0
+                val a = (m[y0 * mw + x0] * (1 - tx) + m[y0 * mw + x1] * tx) * (1 - ty) +
+                    (m[y1 * mw + x0] * (1 - tx) + m[y1 * mw + x1] * tx) * ty
+                // smoothstep 0,3 … 0,7
+                val t = ((a - 0.3f) / 0.4f).coerceIn(0f, 1f)
+                out[x] = t * t * (3 - 2 * t)
+            }
+        }
+    }
 
-        // 1) maska osoby na zmenšeném snímku
-        val scale = 512f / max(w, h)
-        val sw = max(1, (w * scale).toInt())
-        val sh = max(1, (h * scale).toInt())
+    /** Najde osobu na vzpřímené fotce; null = není tam. Volat mimo hlavní vlákno. */
+    fun mask(src: Bitmap): Mask? {
+        val scale = 512f / max(src.width, src.height)
+        val sw = max(1, (src.width * scale).toInt())
+        val sh = max(1, (src.height * scale).toInt())
         val small = Bitmap.createScaledBitmap(src, sw, sh, true)
         val mask = Tasks.await(segmenter.process(InputImage.fromBitmap(small, 0)), 30, TimeUnit.SECONDS)
         val mw = mask.width
@@ -49,10 +65,21 @@ object PortraitBlur {
             if (v > 0.5f) person++
         }
         if (small !== src) small.recycle()
-        if (person < m.size / 100) return null   // méně než 1 % = osoba nenalezena
+        return if (person < m.size / 100) null else Mask(m, mw, mh)   // méně než 1 % = osoba nenalezena
+    }
+
+    /**
+     * Vrátí nový obrázek s rozmazaným pozadím, nebo null, když na snímku není osoba.
+     * [strength] 0 (bez rozmazání) … 7 (nejsilnější). Volat mimo hlavní vlákno.
+     */
+    fun apply(src: Bitmap, strength: Int): Bitmap? {
+        val w = src.width
+        val h = src.height
+        val mask = mask(src) ?: return null
+        if (strength <= 0) return src.copy(Bitmap.Config.ARGB_8888, true)
 
         // 2) rozmazané pozadí: zmenšit, rozmazat, zvětšit zpět
-        val factor = 6 + strength.coerceIn(1, 5) * 3
+        val factor = 6 + strength.coerceIn(1, 7) * 3
         val tw = max(1, w / factor)
         val th = max(1, h / factor)
         val tiny = Bitmap.createScaledBitmap(src, tw, th, true)
@@ -68,25 +95,13 @@ object PortraitBlur {
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val row = IntArray(w)
         val brow = IntArray(w)
-        val fx = mw.toFloat() / w
-        val fy = mh.toFloat() / h
+        val ks = FloatArray(w)
         for (y in 0 until h) {
             src.getPixels(row, 0, w, 0, y, w, 1)
             blurred.getPixels(brow, 0, w, 0, y, w, 1)
-            val my = ((y + 0.5f) * fy - 0.5f).coerceIn(0f, (mh - 1).toFloat())
-            val y0 = my.toInt()
-            val y1 = min(y0 + 1, mh - 1)
-            val ty = my - y0
+            mask.row(y, w, h, ks)
             for (x in 0 until w) {
-                val mx = ((x + 0.5f) * fx - 0.5f).coerceIn(0f, (mw - 1).toFloat())
-                val x0 = mx.toInt()
-                val x1 = min(x0 + 1, mw - 1)
-                val tx = mx - x0
-                val a = (m[y0 * mw + x0] * (1 - tx) + m[y0 * mw + x1] * tx) * (1 - ty) +
-                    (m[y1 * mw + x0] * (1 - tx) + m[y1 * mw + x1] * tx) * ty
-                // smoothstep 0,3 … 0,7
-                val t = ((a - 0.3f) / 0.4f).coerceIn(0f, 1f)
-                val k = t * t * (3 - 2 * t)
+                val k = ks[x]
                 if (k >= 0.999f) continue
                 val f = row[x]
                 val b = brow[x]

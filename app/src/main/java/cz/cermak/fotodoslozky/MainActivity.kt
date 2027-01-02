@@ -92,7 +92,7 @@ import kotlin.math.roundToInt
 @androidx.annotation.OptIn(markerClass = [ExperimentalCamera2Interop::class])
 class MainActivity : ComponentActivity() {
 
-    enum class Mode(val label: String) { PRO("PRO"), NIGHT("NOC"), PHOTO("FOTO"), PORTRAIT("PORTRÉT"), VIDEO("VIDEO") }
+    enum class Mode(val label: String) { PRO("PRO"), NIGHT("NOC"), PHOTO("FOTO"), PORTRAIT("PORTRÉT"), VIDEO("VIDEO"), PANO("PANORAMA") }
 
     private lateinit var prefs: SharedPreferences
     private lateinit var preview: PreviewView
@@ -171,6 +171,17 @@ class MainActivity : ComponentActivity() {
     private lateinit var resBtn: TextView
     private lateinit var flipBtn: TextView
     private lateinit var shutter: View
+    private lateinit var floatShutter: View
+    private lateinit var snapBtn: View
+    private lateinit var thumbInner: View
+    private lateinit var filterBtn: TextView
+    private lateinit var scanBtn: TextView
+    private lateinit var qrPill: TextView
+    private lateinit var portraitPanel: LinearLayout
+    private lateinit var filterPanel: LinearLayout
+    private lateinit var panoView: PanoView
+    /** Telefon umí měnit sílu rozmazání od výrobce. */
+    private var strengthOk = false
     private lateinit var modeRow: LinearLayout
     private lateinit var zoomRow: LinearLayout
     private lateinit var zoomSliderRow: View
@@ -325,6 +336,10 @@ class MainActivity : ComponentActivity() {
         if (!ok) say("Bez povolení mikrofonu se videa nahrají bez zvuku.")
     }
 
+    private val scanDoc = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
+        if (res.resultCode == RESULT_OK) onScanned(res.data)
+    }
+
     private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         if (uri != null) {
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
@@ -446,6 +461,23 @@ class MainActivity : ComponentActivity() {
         findViewById<View>(R.id.quick_close).setOnClickListener { setQuickBar(false) }
         pauseBtn.setOnClickListener { togglePause() }
         shutter = findViewById(R.id.shutter)
+        floatShutter = findViewById(R.id.float_shutter)
+        snapBtn = findViewById(R.id.snap_btn)
+        thumbInner = findViewById(R.id.thumb_inner)
+        filterBtn = findViewById(R.id.filter_btn)
+        scanBtn = findViewById(R.id.scan_btn)
+        qrPill = findViewById(R.id.qr_pill)
+        portraitPanel = findViewById(R.id.portrait_panel)
+        filterPanel = findViewById(R.id.filter_panel)
+        panoView = findViewById(R.id.pano)
+        Ui.startIcon(qrPill, R.drawable.ic_qr, ACCENT)
+        qrPill.setOnClickListener { showQr() }
+        filterBtn.setOnClickListener { setQuickBar(false); setFilterPanel(true) }
+        scanBtn.setOnClickListener { startScan() }
+        snapBtn.setOnClickListener { takeSnapshot() }
+        buildFxPanels()
+        findViewById<View>(R.id.bottom_box).addOnLayoutChangeListener { _, _, t, _, _, _, ot, _, _ -> if (t != ot) floatShutter.post { placeFloatShutter() } }
+        preview.previewStreamState.observe(this) { if (it == PreviewView.StreamState.STREAMING) { applyPreviewFx(); applyStrength() } }
         modeRow = findViewById(R.id.mode_row)
         zoomRow = findViewById(R.id.zoom_row)
         zoomSliderRow = findViewById(R.id.zoom_slider_row)
@@ -478,6 +510,7 @@ class MainActivity : ComponentActivity() {
         proValue = findViewById(R.id.pro_value)
 
         preview.scaleType = PreviewView.ScaleType.FIT_CENTER
+        if (savedInstanceState == null) forgetOnStart()
         mode = Mode.entries.firstOrNull { it.name == prefs.getString(KEY_MODE, null) }
             ?: if (prefs.getBoolean(KEY_VIDEO_MODE, false)) Mode.VIDEO else Mode.PHOTO
 
@@ -560,7 +593,7 @@ class MainActivity : ComponentActivity() {
         }
         flipBtn.setOnClickListener { flipCamera() }
         // miniatura vlevo dole: rovnou náhled neodeslaných fotek (jako fotoaparát Samsungu)
-        thumbBox.setOnClickListener { showSyncList(direct = true) }
+        thumbBox.setOnClickListener { if (recording == null) showSyncList(direct = true) }
         findViewById<View>(R.id.folder_box).setOnClickListener { showSubfolderPicker() }
         SyncStore.pending.observe(this) { updateUploadBtn() }
         SyncStore.newest.observe(this) { onNewestChanged(it) }
@@ -734,6 +767,8 @@ class MainActivity : ComponentActivity() {
         refreshUpdatePill()
         resumeUpdateDownload()
         loadNewestThumb()
+        ui.removeCallbacks(qrTick)
+        ui.postDelayed(qrTick, 1500)
         updateFolderLabel()
         refreshPending()
         if (prefs.getBoolean(KEY_LEVEL, false)) level.start() else level.stop()
@@ -748,6 +783,9 @@ class MainActivity : ComponentActivity() {
         ui.removeCallbacks(updPoll)
         if (leverActive) stopLever()
         stopTracking()
+        finishPano()
+        undim()
+        ui.removeCallbacks(qrTick)
         level.stop()
         cancelCountdown()
         bursting = false
@@ -763,6 +801,7 @@ class MainActivity : ComponentActivity() {
         runCatching { sounds.release() }
         palm.close()
         tapTracker.close()
+        grabThread.quitSafely()
         recording?.stop()
         ioExecutor.shutdown()
         thumbExecutor.shutdown()
@@ -772,7 +811,16 @@ class MainActivity : ComponentActivity() {
     /** Tlačítka hlasitosti fungují jako spoušť (u videa start/stop), včetně samospouště. */
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
-            if (event?.repeatCount == 0) onShutterClick()
+            when (prefs.getInt(KEY_VOLUME_KEYS, 0)) {
+                1 -> {
+                    val zs = camera?.cameraInfo?.zoomState?.value ?: return true
+                    zoomAnimator?.cancel()
+                    val f = if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) 1.08f else 1 / 1.08f
+                    camera?.cameraControl?.setZoomRatio((zs.zoomRatio * f).coerceIn(zs.minZoomRatio, zs.maxZoomRatio))
+                }
+                2 -> return super.onKeyDown(keyCode, event)
+                else -> if (event?.repeatCount == 0) onShutterClick()
+            }
             return true
         }
         return super.onKeyDown(keyCode, event)
@@ -780,7 +828,7 @@ class MainActivity : ComponentActivity() {
 
     // ---------- kamera ----------
 
-    private fun is169() = prefs.getBoolean(KEY_RATIO_169, false)
+    private fun is169() = mode != Mode.PANO && prefs.getBoolean(KEY_RATIO_169, false)
     private fun flashMode() = prefs.getInt(KEY_FLASH, ImageCapture.FLASH_MODE_OFF)
     /** Kamera je právě nastavená na video (režim VIDEO nebo rychlé video podržením spouště). */
     private fun boundVideo() = mode == Mode.VIDEO || quickVideo
@@ -850,6 +898,10 @@ class MainActivity : ComponentActivity() {
         }
         rebuildModeRow()
 
+        // živé barvy umí jen zobrazení přes TextureView
+        preview.implementationMode = if (previewMatrix() != null) PreviewView.ImplementationMode.COMPATIBLE
+        else PreviewView.ImplementationMode.PERFORMANCE
+        strengthOk = false
         val previewBuilder = Preview.Builder()
             .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(ratioStrategy).build())
         if (boundVideo()) applyVideoOptions(Camera2Interop.Extender(previewBuilder))
@@ -869,7 +921,10 @@ class MainActivity : ComponentActivity() {
             imageCapture = null
             videoCapture = null
             bokehActive = false
-            if (boundVideo()) {
+            extActive = false
+            if (mode == Mode.PANO) {
+                camera = provider.bindToLifecycle(this, base, pv)
+            } else if (boundVideo()) {
                 val q = videoQuality()
                 val recorder = Recorder.Builder()
                     .setQualitySelector(QualitySelector.from(q, FallbackStrategy.lowerQualityOrHigherThan(q)))
@@ -879,7 +934,33 @@ class MainActivity : ComponentActivity() {
                 applyVideoOptions(Camera2Interop.Extender(vb))
                 val vc = vb.build()
                 vc.targetRotation = rotation
-                camera = provider.bindToLifecycle(this, base, pv, vc)
+                // k videu i fotka, aby šlo při nahrávání vyfotit; když to telefon nezvládne, jen video
+                var cam: Camera? = null
+                if (!quickVideo && prefs.getInt(KEY_FPS, 30) <= 30) {
+                    val uhd = prefs.getInt(KEY_VIDEO_Q, 1) == 0
+                    val size = when {
+                        uhd -> Size(3840, 2160)
+                        wide -> Size(2560, 1440)
+                        else -> Size(2304, 1728)
+                    }
+                    val still = ImageCapture.Builder()
+                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                        .setJpegQuality(prefs.getInt(KEY_JPEG, 95))
+                        .setFlashMode(ImageCapture.FLASH_MODE_OFF)
+                        .setResolutionSelector(
+                            ResolutionSelector.Builder()
+                                .setAspectRatioStrategy(ratioStrategy)
+                                .setResolutionStrategy(ResolutionStrategy(size, ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
+                                .build()
+                        )
+                        .build()
+                    still.targetRotation = rotation
+                    cam = runCatching { provider.bindToLifecycle(this, base, pv, vc, still) }
+                        .onFailure { provider.unbindAll() }
+                        .getOrNull()
+                    if (cam != null) imageCapture = still
+                }
+                camera = cam ?: provider.bindToLifecycle(this, base, pv, vc)
                 videoCapture = vc
             } else {
                 val icBuilder = ImageCapture.Builder()
@@ -1001,6 +1082,11 @@ class MainActivity : ComponentActivity() {
             runCatching { Camera2CameraControl.from(cam.cameraControl).clearCaptureRequestOptions() }
         }
         faceFocus.bound(cam)
+        if (bokehActive) {
+            strengthOk = runCatching { extensions?.getCameraExtensionsInfo(cam.cameraInfo)?.isExtensionStrengthAvailable == true }.getOrDefault(false)
+            prefs.edit().putInt(KEY_STRENGTH_INFO, if (strengthOk) 1 else 2).apply()
+            applyStrength()
+        }
         updateTopBar()
         updateModeUi()
 
@@ -1045,6 +1131,7 @@ class MainActivity : ComponentActivity() {
             openDialogs++
             if (openDialogs == 1) {
                 cancelCountdown()
+                finishPano()
                 camera?.cameraInfo?.zoomState?.removeObservers(this@MainActivity)
                 cameraProvider?.unbindAll()
                 camera = null; imageCapture = null; videoCapture = null
@@ -1107,8 +1194,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun setMode(m: Mode) {
-        if (recording != null || countdown != null || m == mode) return
+        if (recording != null || countdown != null || series != null || pano != null || m == mode) return
         mode = m
+        setFilterPanel(false)
         prefs.edit().putString(KEY_MODE, m.name).apply()
         if (m == Mode.VIDEO && prefs.getBoolean(KEY_AUDIO, true) &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
@@ -1122,6 +1210,7 @@ class MainActivity : ComponentActivity() {
             else "Portrét: pozadí se rozmaže po vyfocení (nejlépe u lidí)"
             Mode.NIGHT -> "Noc: při focení drž telefon v klidu"
             Mode.PRO -> "PRO: ruční ISO, čas, ostření a vyvážení bílé"
+            Mode.PANO -> "Panorama: ťukni na spoušť a pomalu otáčej telefonem do strany"
             else -> ""
         })
         updateModeUi()
@@ -1135,13 +1224,17 @@ class MainActivity : ComponentActivity() {
             tv.setTextColor(if (sel) Color.WHITE else 0x99FFFFFF.toInt())
             tv.setTypeface(null, if (sel) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
         }
-        shutter.setBackgroundResource(
-            when {
-                recording != null -> R.drawable.shutter_rec
-                mode == Mode.VIDEO -> R.drawable.shutter_video
-                else -> R.drawable.shutter
-            }
-        )
+        val look = when {
+            recording != null || pano != null -> R.drawable.shutter_rec
+            mode == Mode.VIDEO -> R.drawable.shutter_video
+            else -> R.drawable.shutter
+        }
+        shutter.setBackgroundResource(look)
+        floatShutter.setBackgroundResource(look)
+        // ve VIDEU posuvná spoušť není (jako u Samsungu)
+        floatShutter.visibility = if (prefs.getBoolean(KEY_FLOAT, false) && mode != Mode.VIDEO) View.VISIBLE else View.GONE
+        floatShutter.post { placeFloatShutter() }
+        updateFxPanels()
         shutter.contentDescription = if (mode == Mode.VIDEO) "Nahrávat video" else "Vyfotit"
         proPanel.visibility = if (mode == Mode.PRO && caps != null) View.VISIBLE else View.GONE
         updateTopBar()
@@ -1156,8 +1249,16 @@ class MainActivity : ComponentActivity() {
             ImageCapture.FLASH_MODE_ON -> Ui.quick(flashBtn, R.drawable.ic_flash, "", "Blesk: zapnutý", true)
             else -> Ui.quick(flashBtn, R.drawable.ic_flash_off, "", "Blesk: vypnutý", false)
         }
+        val photoMode = mode != Mode.VIDEO && mode != Mode.PANO
+        filterBtn.visibility = if (photoMode) View.VISIBLE else View.GONE
+        Ui.quick(filterBtn, R.drawable.ic_filter, "", "Filtry a barvy", fxMatrix() != null)
+        scanBtn.visibility = if (mode == Mode.PHOTO) View.VISIBLE else View.GONE
+        Ui.quick(scanBtn, R.drawable.ic_scan, "", "Skenovat dokument", false)
+        ratioBtn.visibility = if (mode == Mode.PANO) View.GONE else View.VISIBLE
+        resBtn.visibility = ratioBtn.visibility
         val t = prefs.getInt(KEY_TIMER, 0)
-        Ui.quick(timerBtn, R.drawable.ic_timer, if (t == 0) "" else "$t s", if (t == 0) "Samospoušť: vypnutá" else "Samospoušť: $t s", t > 0)
+        val many = if (t > 0 && photoMode && timerShots() > 1) "×${timerShots()}" else ""
+        Ui.quick(timerBtn, R.drawable.ic_timer, if (t == 0) "" else "$t s$many", if (t == 0) "Samospoušť: vypnutá" else "Samospoušť: $t s", t > 0)
         val palmOn = prefs.getBoolean(KEY_PALM, false)
         palmBtn.visibility = if (palmUsable()) View.VISIBLE else View.GONE
         Ui.quick(palmBtn, R.drawable.ic_hand, "", if (palmOn) "Focení gestem: zapnuté" else "Focení gestem: vypnuté", palmOn)
@@ -1201,7 +1302,8 @@ class MainActivity : ComponentActivity() {
             ImageCapture.FLASH_MODE_ON -> parts += "⚡"
         }
         val t = prefs.getInt(KEY_TIMER, 0)
-        if (t > 0) parts += "⏱$t"
+        if (t > 0) parts += "⏱$t" + (if (mode != Mode.VIDEO && mode != Mode.PANO && timerShots() > 1) "×${timerShots()}" else "")
+        if (mode != Mode.VIDEO && mode != Mode.PANO && fxMatrix() != null) parts += "🎨"
         if (palmUsable() && prefs.getBoolean(KEY_PALM, false)) parts += "✋"
         if (torchOn) parts += "🔦"
         if (mode == Mode.PHOTO && hdrAvailable && prefs.getBoolean(KEY_HDR, false)) parts += "HDR"
@@ -1235,7 +1337,7 @@ class MainActivity : ComponentActivity() {
 
     /** Přední ↔ zadní kamera (tlačítko nahoře nebo švihnutí do strany). */
     private fun flipCamera() {
-        if (recording != null || countdown != null || openDialogs > 0) return
+        if (recording != null || countdown != null || series != null || pano != null || openDialogs > 0) return
         val front = !prefs.getBoolean(KEY_FRONT, false)
         prefs.edit().putBoolean(KEY_FRONT, front).apply()
         torchOn = false
@@ -1252,31 +1354,90 @@ class MainActivity : ComponentActivity() {
 
     // ---------- spoušť: klepnutí, podržení, samospoušť ----------
 
-    @SuppressLint("ClickableViewAccessibility")
     private fun setupShutter() {
-        shutter.setOnTouchListener { v, ev ->
+        attachShutter(shutter, false)
+        attachShutter(floatShutter, true)
+    }
+
+    /** Obě spouště se chovají stejně; posuvnou jde navíc přetáhnout. */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun attachShutter(shutterView: View, movable: Boolean) {
+        var fired = false        // rychlá spoušť: vyfoceno už při dotyku
+        var moving = false
+        var sx = 0f; var sy = 0f; var vx = 0f; var vy = 0f
+        val slop = android.view.ViewConfiguration.get(this).scaledTouchSlop * 1.5f
+        shutterView.setOnTouchListener { v, ev ->
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     shutterHeld = true
                     longFired = false
+                    moving = false
+                    sx = ev.rawX; sy = ev.rawY; vx = v.x; vy = v.y
                     v.isPressed = true
-                    ui.postDelayed(shutterLongPress, 450)
+                    fired = !movable && prefs.getBoolean(KEY_QUICK_TAP, false) && mode != Mode.VIDEO && mode != Mode.PANO
+                    if (fired) onShutterClick() else ui.postDelayed(shutterLongPress, 450)
+                }
+                MotionEvent.ACTION_MOVE -> if (movable && !longFired) {
+                    if (!moving && kotlin.math.hypot(ev.rawX - sx, ev.rawY - sy) > slop) {
+                        moving = true
+                        v.isPressed = false
+                        ui.removeCallbacks(shutterLongPress)
+                    }
+                    if (moving) {
+                        val a = floatArea()
+                        v.x = (vx + ev.rawX - sx).coerceIn(a.left, maxOf(a.left, a.right - v.width))
+                        v.y = (vy + ev.rawY - sy).coerceIn(a.top, maxOf(a.top, a.bottom - v.height))
+                    }
                 }
                 MotionEvent.ACTION_UP -> {
                     shutterHeld = false
                     v.isPressed = false
                     ui.removeCallbacks(shutterLongPress)
-                    if (longFired) endHold() else onShutterClick()
+                    when {
+                        moving -> saveFloatShutter()
+                        fired -> {}
+                        longFired -> endHold()
+                        else -> onShutterClick()
+                    }
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     shutterHeld = false
                     v.isPressed = false
                     ui.removeCallbacks(shutterLongPress)
+                    if (moving) saveFloatShutter()
                     if (longFired) endHold()
                 }
             }
             true
         }
+    }
+
+    /** Kde smí posuvná spoušť být: v obraze kamery mezi záhlavím a spodním ovládáním. */
+    private fun floatArea(): RectF {
+        val r = previewRect()
+        val top = findViewById<View>(R.id.folder_box).let { it.height + dp(36) }.toFloat()
+        val bottom = findViewById<View>(R.id.bottom_box).top + dp(20).toFloat()
+        r.top = maxOf(r.top, top)
+        r.bottom = minOf(r.bottom, bottom).coerceAtLeast(r.top + dp(70))
+        return r
+    }
+
+    /** Poloha se pamatuje jako podíl plochy, aby seděla i při jiném poměru stran. */
+    private fun placeFloatShutter() {
+        val v = floatShutter
+        if (v.visibility != View.VISIBLE || v.width == 0 || v.isPressed) return
+        val a = floatArea()
+        v.x = a.left + (a.width() - v.width) * prefs.getFloat(KEY_FLOAT_X, 0.02f)
+        v.y = a.top + (a.height() - v.height) * prefs.getFloat(KEY_FLOAT_Y, 0.75f)
+    }
+
+    private fun saveFloatShutter() {
+        val v = floatShutter
+        val a = floatArea()
+        prefs.edit()
+            .putFloat(KEY_FLOAT_X, ((v.x - a.left) / (a.width() - v.width).coerceAtLeast(1f)).coerceIn(0f, 1f))
+            .putFloat(KEY_FLOAT_Y, ((v.y - a.top) / (a.height() - v.height).coerceAtLeast(1f)).coerceIn(0f, 1f))
+            .apply()
     }
 
     private val shutterLongPress = Runnable {
@@ -1329,6 +1490,15 @@ class MainActivity : ComponentActivity() {
             say("Samospoušť zrušena")
             return
         }
+        if (series != null) {
+            cancelSeries()
+            say("Série zrušena")
+            return
+        }
+        if (pano != null) {
+            finishPano()
+            return
+        }
         val t = prefs.getInt(KEY_TIMER, 0)
         // samospoušť se nepoužije pro zastavení nahrávání
         if (t > 0 && recording == null) startCountdown(t) else shoot()
@@ -1337,6 +1507,7 @@ class MainActivity : ComponentActivity() {
     private fun shoot() {
         when (mode) {
             Mode.VIDEO -> toggleRecording()
+            Mode.PANO -> startPano()
             Mode.PORTRAIT -> if (bokehActive) takePhoto() else takePortraitSoftware()
             Mode.NIGHT -> {
                 say("Noční snímek – drž telefon v klidu…")
@@ -1350,11 +1521,11 @@ class MainActivity : ComponentActivity() {
     private fun onPalm() {
         val now = android.os.SystemClock.uptimeMillis()
         if (now < palmBlockedUntil) return
-        if (countdown != null || recording != null || openDialogs > 0 || bursting) return
+        if (countdown != null || recording != null || openDialogs > 0 || bursting || series != null) return
         if (mode == Mode.VIDEO || quickVideo || imageCapture == null) return
         val t = prefs.getInt(KEY_TIMER, 0).let { if (it > 0) it else 2 }
         // během odpočtu a 2 s po vyfocení další dlaň nic nespustí
-        palmBlockedUntil = now + t * 1000L + 2000L
+        palmBlockedUntil = now + t * 1000L + 2000L + (timerShots() - 1) * timerGap()
         say("✋ Dlaň – fotím za $t s")
         startCountdown(t)
     }
@@ -1371,6 +1542,7 @@ class MainActivity : ComponentActivity() {
                     timerShot = true
                     shoot()
                     timerShot = false
+                    if (timerShots() > 1 && mode != Mode.VIDEO && mode != Mode.PANO) startSeries(timerShots())
                     return
                 }
                 countdownText.text = left.toString()
@@ -1385,7 +1557,39 @@ class MainActivity : ComponentActivity() {
         tick.run()
     }
 
+    // ---------- časovač s více fotkami ----------
+
+    private var series: Runnable? = null
+    private fun timerShots() = prefs.getInt(KEY_TIMER_SHOTS, 1).coerceIn(1, 7)
+    /** Rozestup snímků v ms. */
+    private fun timerGap() = prefs.getInt(KEY_TIMER_GAP, 20).coerceIn(10, 30) * 100L
+
+    /** První snímek už vyfotil časovač; zbytek po zvoleném rozestupu (další čeká, až se předchozí uloží). */
+    private fun startSeries(total: Int) {
+        var done = 1
+        val run = object : Runnable {
+            override fun run() {
+                if (series !== this) return
+                if (savingBusy || pending.get() >= 3) { ui.postDelayed(this, 200); return }
+                timerShot = true
+                shoot()
+                timerShot = false
+                done++
+                if (done < total) ui.postDelayed(this, timerGap()) else series = null
+                if (!savingBusy) say("Snímek $done / $total")
+            }
+        }
+        series = run
+        ui.postDelayed(run, timerGap())
+    }
+
+    private fun cancelSeries() {
+        series?.let { ui.removeCallbacks(it) }
+        series = null
+    }
+
     private fun cancelCountdown() {
+        cancelSeries()
         countdown?.let { ui.removeCallbacks(it) }
         countdown = null
         countdownText.visibility = View.GONE
@@ -2034,7 +2238,7 @@ class MainActivity : ComponentActivity() {
                             val n = raw.lowercase()
                             if (c.getString(2) == DS) { if (depth == 0 && DATE_DIR.matches(raw)) dirs += id; continue }
                             when {
-                                n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".heic") || n.endsWith(".png") -> ph++
+                                n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".heic") || n.endsWith(".png") || n.endsWith(".pdf") -> ph++
                                 n.endsWith(".mp4") || n.endsWith(".mov") -> vi++
                             }
                         }
@@ -2166,6 +2370,8 @@ class MainActivity : ComponentActivity() {
         if (list.isEmpty()) return
         val uris = ArrayList(list.map { it.first })
         val mime = when {
+            list.all { MediaLoader.isPdf(it.first) } -> "application/pdf"
+            list.any { MediaLoader.isPdf(it.first) } -> "*/*"
             list.all { !it.second } -> "image/*"
             list.all { it.second } -> "video/*"
             else -> "*/*"
@@ -2250,7 +2456,8 @@ class MainActivity : ComponentActivity() {
             return
         }
         blink()
-        if (!bursting) playShutter()
+        // při nahrávání by cvaknutí bylo slyšet ve videu
+        if (!bursting && recording == null) playShutter()
         pending.incrementAndGet()
         updateCount()
 
@@ -2268,7 +2475,10 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        val longSave = extActive
+        val fx = fxSpec()
+        val quality = prefs.getInt(KEY_JPEG, 95)
+        var noPerson = false
+        val longSave = extActive || fx.effect != FxMath.BLUR
         if (longSave) showBusy("Ukládám…")
         // fotka nejdřív do paměti, vloží se do ní náhled (EXIF) a do složky se zapíše jednou
         val buf = java.io.ByteArrayOutputStream(6 * 1024 * 1024)
@@ -2282,7 +2492,9 @@ class MainActivity : ComponentActivity() {
 
             override fun onImageSaved(res: ImageCapture.OutputFileResults) {
                 val written = runCatching {
-                    val data = JpegThumb.add(buf.toByteArray())
+                    var jpg = buf.toByteArray()
+                    if (fx.active) jpg = PhotoFx.process(jpg, fx, quality).let { noPerson = !it.person; it.jpeg }
+                    val data = JpegThumb.add(jpg)
                     (contentResolver.openOutputStream(target.uri) ?: throw IllegalStateException("soubor nelze otevřít"))
                         .use { it.write(data) }
                 }
@@ -2301,7 +2513,7 @@ class MainActivity : ComponentActivity() {
                     pending.decrementAndGet()
                     shots++
                     updateCount()
-                    if (!bursting) say("Uloženo: ${target.name ?: "$name.jpg"}")
+                    if (!bursting) say((if (noPerson) "Uloženo bez efektu (osoba nenalezena): " else "Uloženo: ") + (target.name ?: "$name.jpg"))
                     queueUpload(target, "$name.jpg", remoteDir)
                     if (prefs.getBoolean(KEY_VIBRATE, true) && !bursting) vibrate()
                 }
@@ -2345,6 +2557,7 @@ class MainActivity : ComponentActivity() {
         say("Portrét: zpracovávám…", keep = true)
         showBusy("Ukládám…")
         val strength = prefs.getInt(KEY_BLUR, 3)
+        val fx = fxSpec()
         val quality = prefs.getInt(KEY_JPEG, 95)
 
         ic.takePicture(ioExecutor, object : ImageCapture.OnImageCapturedCallback() {
@@ -2361,16 +2574,23 @@ class MainActivity : ComponentActivity() {
                         if (r !== bmp) bmp.recycle()
                         bmp = r
                     }
-                    val blurred = PortraitBlur.apply(bmp, strength)
-                    val result = blurred ?: bmp
+                    val blurred = if (fx.effect == FxMath.BLUR) PortraitBlur.apply(bmp, strength) else null
+                    var found = blurred != null
+                    var result = blurred ?: bmp
+                    if (fx.active) {
+                        if (result !== bmp) bmp.recycle()
+                        val (b, p) = PhotoFx.render(result, fx)
+                        result = b
+                        if (fx.effect != FxMath.BLUR) found = p
+                    }
                     val jpg = java.io.ByteArrayOutputStream().also { result.compress(Bitmap.CompressFormat.JPEG, quality, it) }
                     val data = JpegThumb.add(jpg.toByteArray())
                     contentResolver.openOutputStream(target.uri)?.use { it.write(data) }
                         ?: throw IllegalStateException("soubor nelze otevřít")
-                    if (blurred != null) blurred.recycle()
+                    result.recycle()
                     bmp.recycle()
                     ok = true
-                    msg = if (blurred == null) "Uloženo bez rozmazání (osoba nenalezena): ${target.name ?: "$name.jpg"}"
+                    msg = if (!found) "Uloženo bez ${if (fx.effect == FxMath.BLUR) "rozmazání" else "efektu"} (osoba nenalezena): ${target.name ?: "$name.jpg"}"
                     else "Uloženo: ${target.name ?: "$name.jpg"}"
                 } catch (e: Throwable) {
                     runCatching { image.close() }
@@ -2400,6 +2620,485 @@ class MainActivity : ComponentActivity() {
                 }
             }
         })
+    }
+
+    // ---------- barvy a efekty portrétu ----------
+
+    private fun fxMatrix(): FloatArray? = FxMath.matrix(
+        prefs.getInt(KEY_FILTER, 0), prefs.getInt(KEY_FX_TEMP, 0), prefs.getInt(KEY_FX_CON, 0), prefs.getInt(KEY_FX_SAT, 0)
+    )
+
+    private fun portraitEffect() = if (mode == Mode.PORTRAIT) prefs.getInt(KEY_EFFECT, 0).coerceIn(0, FxMath.EFFECTS.size - 1) else FxMath.BLUR
+
+    /** Co s právě focenou fotkou udělat (při nahrávání videa nic). */
+    private fun fxSpec(): FxSpec = if (mode == Mode.VIDEO) FxSpec(FxMath.BLUR, null, false)
+    else FxSpec(portraitEffect(), fxMatrix(), prefs.getBoolean(KEY_FRONT, false) && prefs.getBoolean(KEY_SELFIE, false))
+
+    private fun previewMatrix(): FloatArray? =
+        if (mode == Mode.VIDEO || mode == Mode.PANO || quickVideo) null else FxMath.previewMatrix(portraitEffect(), fxMatrix())
+
+    private fun applyPreviewFx() {
+        val v = PreviewGrab.surface(preview) as? android.view.TextureView ?: return
+        val m = previewMatrix()
+        v.setLayerPaint(if (m == null) null else android.graphics.Paint().apply {
+            colorFilter = android.graphics.ColorMatrixColorFilter(m)
+        })
+    }
+
+    private fun fxChanged() {
+        updateTopBar()
+        if (previewMatrix() != null && preview.implementationMode == PreviewView.ImplementationMode.PERFORMANCE) {
+            preview.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            startCamera()
+        } else applyPreviewFx()
+    }
+
+    /** Síla rozmazání od výrobce telefonu: 0–7 → 0–100 %. */
+    private fun applyStrength() {
+        if (!bokehActive || !strengthOk) return
+        val cam = camera ?: return
+        runCatching {
+            extensions?.getCameraExtensionsControl(cam.cameraControl)?.setExtensionStrength(prefs.getInt(KEY_BLUR, 3).coerceIn(0, 7) * 100 / 7)
+        }
+    }
+
+    private val effectDots = ArrayList<EffectDot>()
+    private var effectName: TextView? = null
+    private var intensity: StepRuler? = null
+    private val filterChips = ArrayList<TextView>()
+
+    private fun buildFxPanels() {
+        // PORTRÉT: název, kolečka, intenzita
+        effectName = TextView(this).apply {
+            gravity = Gravity.CENTER
+            setTextColor(ACCENT); textSize = 13f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setShadowLayer(6f, 0f, 0f, 0xAA000000.toInt())
+        }
+        portraitPanel.addView(effectName, LinearLayout.LayoutParams(-1, -2))
+        val row = LinearLayout(this).apply { gravity = Gravity.CENTER }
+        for (e in FxMath.EFFECTS.indices) {
+            val dot = EffectDot(this, e)
+            dot.setOnClickListener {
+                prefs.edit().putInt(KEY_EFFECT, e).apply()
+                updateFxPanels()
+                fxChanged()
+            }
+            effectDots += dot
+            row.addView(dot, LinearLayout.LayoutParams(dp(54), dp(50)))
+        }
+        portraitPanel.addView(row, LinearLayout.LayoutParams(-1, -2))
+        intensity = StepRuler(this, "Intenzita", 0, 7).apply {
+            setBackgroundResource(R.drawable.dark_pill)
+            value = prefs.getInt(KEY_BLUR, 3)
+            onValue = { v -> prefs.edit().putInt(KEY_BLUR, v).apply(); applyStrength() }
+        }
+        portraitPanel.addView(intensity, LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(6) })
+
+        // filtry a barvy
+        val chips = LinearLayout(this).apply { setPadding(dp(10), 0, dp(10), 0) }
+        FxMath.FILTERS.forEachIndexed { i, n ->
+            val chip = TextView(this).apply {
+                text = n
+                textSize = 14f
+                gravity = Gravity.CENTER
+                setPadding(dp(12), 0, dp(12), 0)
+                setOnClickListener {
+                    prefs.edit().putInt(KEY_FILTER, i).apply()
+                    updateFxPanels()
+                    fxChanged()
+                }
+            }
+            filterChips += chip
+            chips.addView(chip, LinearLayout.LayoutParams(-2, dp(36)))
+        }
+        val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        head.addView(android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(chips)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(View(this).apply {
+            setBackgroundResource(R.drawable.close_circle)
+            contentDescription = "Zavřít filtry"
+            isClickable = true
+            setOnClickListener { setFilterPanel(false) }
+        }, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(8) })
+        filterPanel.addView(head, LinearLayout.LayoutParams(-1, -2))
+        for ((label, key) in listOf("Teplota" to KEY_FX_TEMP, "Kontrast" to KEY_FX_CON, "Sytost" to KEY_FX_SAT)) {
+            filterPanel.addView(StepRuler(this, label, -5, 5).apply {
+                value = prefs.getInt(key, 0)
+                onValue = { v -> prefs.edit().putInt(key, v).apply(); fxChanged() }
+            }, LinearLayout.LayoutParams(-1, dp(44)))
+        }
+        updateFxPanels()
+    }
+
+    private fun setFilterPanel(open: Boolean) {
+        if (!::filterPanel.isInitialized) return
+        filterPanel.visibility = if (open) View.VISIBLE else View.GONE
+        updateFxPanels()
+    }
+
+    private fun updateFxPanels() {
+        val e = portraitEffect()
+        // při otevřených filtrech by panely zabraly půl obrazu
+        portraitPanel.visibility = if (mode == Mode.PORTRAIT && filterPanel.visibility != View.VISIBLE) View.VISIBLE else View.GONE
+        effectName?.text = FxMath.EFFECTS[e].uppercase()
+        effectDots.forEach { it.isSelected = it.effect == e }
+        // intenzita jen tam, kde opravdu něco mění
+        intensity?.visibility = if (if (bokehActive) strengthOk else e == FxMath.BLUR && !bokehAvailable) View.VISIBLE else View.GONE
+        val f = prefs.getInt(KEY_FILTER, 0)
+        filterChips.forEachIndexed { i, c ->
+            c.setTextColor(if (i == f) ACCENT else Color.WHITE)
+            c.setTypeface(null, if (i == f) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+        }
+    }
+
+    // ---------- co si pamatovat po zavření ----------
+
+    private fun forgetOnStart() {
+        val e = prefs.edit()
+        if (!prefs.getBoolean(KEY_KEEP_MODE, true)) e.putString(KEY_MODE, Mode.PHOTO.name)
+        if (!prefs.getBoolean(KEY_KEEP_CAM, true)) e.putBoolean(KEY_FRONT, false)
+        if (!prefs.getBoolean(KEY_KEEP_FLASH, true)) e.putInt(KEY_FLASH, ImageCapture.FLASH_MODE_OFF).putInt(KEY_TIMER, 0)
+        if (!prefs.getBoolean(KEY_KEEP_FX, true)) e.putInt(KEY_FILTER, 0).putInt(KEY_FX_TEMP, 0).putInt(KEY_FX_CON, 0).putInt(KEY_FX_SAT, 0)
+        e.apply()
+    }
+
+    // ---------- ukládání hotového souboru ----------
+
+    /** Zapíše soubor do aktuální složky a zařadí ho k odeslání; vrací název. Volat mimo hlavní vlákno. */
+    private fun saveFile(mime: String, name: String, write: (java.io.OutputStream) -> Unit): String {
+        val tree = treeDir() ?: throw IllegalStateException("není vybraná složka")
+        val remoteDir = subName()
+        val target = targetDir(tree).createFile(mime, name) ?: throw IllegalStateException("soubor nelze vytvořit")
+        try {
+            (contentResolver.openOutputStream(target.uri) ?: throw IllegalStateException("soubor nelze otevřít")).use(write)
+        } catch (e: Throwable) {
+            runCatching { target.delete() }
+            throw e
+        }
+        val shown = target.name ?: name
+        runOnUiThread {
+            shots++
+            updateCount()
+            queueUpload(target, shown, remoteDir)
+        }
+        return shown
+    }
+
+    /** Datum a poloha do fotky, která nevznikla přímo z kamery. */
+    private fun stampExif(jpeg: ByteArray, gps: android.location.Location?): ByteArray = runCatching {
+        val f = java.io.File.createTempFile("stamp", ".jpg", cacheDir)
+        try {
+            f.writeBytes(jpeg)
+            val x = android.media.ExifInterface(f.path)
+            val now = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(Date())
+            x.setAttribute(android.media.ExifInterface.TAG_DATETIME, now)
+            x.setAttribute(android.media.ExifInterface.TAG_DATETIME_ORIGINAL, now)
+            x.setAttribute(android.media.ExifInterface.TAG_MODEL, Build.MODEL)
+            if (gps != null) {
+                fun dms(v: Double): String {
+                    val a = abs(v)
+                    val d = a.toInt()
+                    val m = ((a - d) * 60).toInt()
+                    return "$d/1,$m/1,${(((a - d) * 60 - m) * 60 * 1000).toInt()}/1000"
+                }
+                x.setAttribute(android.media.ExifInterface.TAG_GPS_LATITUDE, dms(gps.latitude))
+                x.setAttribute(android.media.ExifInterface.TAG_GPS_LATITUDE_REF, if (gps.latitude >= 0) "N" else "S")
+                x.setAttribute(android.media.ExifInterface.TAG_GPS_LONGITUDE, dms(gps.longitude))
+                x.setAttribute(android.media.ExifInterface.TAG_GPS_LONGITUDE_REF, if (gps.longitude >= 0) "E" else "W")
+            }
+            x.saveAttributes()
+            f.readBytes()
+        } finally {
+            f.delete()
+        }
+    }.getOrDefault(jpeg)
+
+    // ---------- focení při nahrávání ----------
+
+    private fun takeSnapshot() {
+        if (recording == null) return
+        if (imageCapture != null) { takePhoto(); return }
+        // telefon fotku vedle videa neumí → snímek z náhledu
+        val full = runCatching { preview.bitmap }.getOrNull() ?: return
+        val r = previewRect()
+        val rot = rotation
+        blink()
+        val gps = currentGps()
+        ioExecutor.execute {
+            val res = runCatching {
+                val l = r.left.toInt().coerceAtLeast(0); val t = r.top.toInt().coerceAtLeast(0)
+                val m = Matrix().apply { postRotate(when (rot) { Surface.ROTATION_90 -> -90f; Surface.ROTATION_270 -> 90f; else -> 0f }) }
+                val b = Bitmap.createBitmap(full, l, t, minOf(r.width().toInt(), full.width - l), minOf(r.height().toInt(), full.height - t), m, true)
+                val o = java.io.ByteArrayOutputStream()
+                b.compress(Bitmap.CompressFormat.JPEG, 95, o)
+                val data = JpegThumb.add(stampExif(o.toByteArray(), gps))
+                saveFile("image/jpeg", fileName(Date(), prefs.getString(KEY_PREFIX, "foto")!!.ifBlank { "foto" })) { it.write(data) }
+            }
+            runOnUiThread { say(res.fold({ "Uloženo: $it" }, { "Neuloženo: ${it.message}" }), keep = res.isFailure) }
+        }
+    }
+
+    // ---------- ztmavení displeje při nahrávání ----------
+
+    private var dimmed = false
+    private val dimRun = Runnable {
+        if (recording != null) {
+            dimmed = true
+            window.attributes = window.attributes.apply { screenBrightness = 0.01f }
+        }
+    }
+
+    private fun scheduleDim() {
+        ui.removeCallbacks(dimRun)
+        val min = prefs.getInt(KEY_DIM, 0)
+        if (min > 0 && recording != null) ui.postDelayed(dimRun, min * 60_000L)
+    }
+
+    private fun undim() {
+        ui.removeCallbacks(dimRun)
+        if (!dimmed) return
+        dimmed = false
+        window.attributes = window.attributes.apply { screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }
+    }
+
+    private var swallowTouch = false
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            swallowTouch = dimmed
+            if (recording != null) { undim(); scheduleDim() }
+        }
+        // první ťuknutí jen rozsvítí, aby omylem nezastavilo nahrávání
+        if (swallowTouch) return true
+        return super.dispatchTouchEvent(ev)
+    }
+
+    // ---------- QR kódy ----------
+
+    private val grabThread by lazy { android.os.HandlerThread("nahled").apply { start() } }
+    private val grabHandler by lazy { Handler(grabThread.looper) }
+    private val qrReader by lazy {
+        com.google.mlkit.vision.barcode.BarcodeScanning.getClient(
+            com.google.mlkit.vision.barcode.BarcodeScannerOptions.Builder()
+                .setBarcodeFormats(com.google.mlkit.vision.barcode.common.Barcode.FORMAT_QR_CODE)
+                .build()
+        )
+    }
+    private var qrBusy = false
+    private var qrText: String? = null
+    private var qrBmp: Bitmap? = null
+    private val qrHide = Runnable { qrPill.visibility = View.GONE; qrText = null }
+
+    /** Zhruba 1,5× za sekundu se podívat, jestli v náhledu není QR kód. */
+    private val qrTick = object : Runnable {
+        override fun run() {
+            ui.postDelayed(this, 700)
+            if (qrBusy || mode != Mode.PHOTO || quickVideo || recording != null || countdown != null || savingBusy || bursting ||
+                openDialogs > 0 || camera == null || !prefs.getBoolean(KEY_QR, true)) return
+            val h = if (is169()) 1280 else 960
+            val b = qrBmp?.takeIf { it.height == h } ?: Bitmap.createBitmap(720, h, Bitmap.Config.ARGB_8888).also { qrBmp = it }
+            qrBusy = PreviewGrab.grab(preview, b, grabHandler) { ok ->
+                if (!ok) runOnUiThread { qrBusy = false }
+                else runCatching {
+                    qrReader.process(com.google.mlkit.vision.common.InputImage.fromBitmap(b, 0))
+                        .addOnSuccessListener { l -> l.firstNotNullOfOrNull { it.rawValue?.takeIf { v -> v.isNotBlank() } }?.let { onQr(it) } }
+                        .addOnCompleteListener { runOnUiThread { qrBusy = false } }
+                }.onFailure { runOnUiThread { qrBusy = false } }
+            }
+        }
+    }
+
+    private fun qrLink(t: String): Uri? = Uri.parse(t.trim()).takeIf { it.scheme?.lowercase() in listOf("http", "https") && !it.host.isNullOrEmpty() }
+
+    private fun onQr(text: String) {
+        if (mode != Mode.PHOTO || openDialogs > 0 || isFinishing) return
+        ui.removeCallbacks(qrHide)
+        ui.postDelayed(qrHide, 5000)
+        if (text == qrText && qrPill.visibility == View.VISIBLE) return
+        qrText = text
+        qrPill.text = qrLink(text)?.host ?: text.trim().replace('\n', ' ').take(60)
+        qrPill.contentDescription = "QR kód: ${qrPill.text}"
+        qrPill.visibility = View.VISIBLE
+    }
+
+    private fun showQr() {
+        val t = qrText ?: return
+        val link = qrLink(t)
+        val b = AlertDialog.Builder(this).setTitle("QR kód").setMessage(t)
+            .setNegativeButton("Zavřít", null)
+            .setNeutralButton("Kopírovat") { _, _ ->
+                (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                    .setPrimaryClip(android.content.ClipData.newPlainText("QR kód", t))
+                say("Zkopírováno")
+            }
+        if (link != null) b.setPositiveButton("Otevřít") { _, _ ->
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, link)) }.onFailure { say("Odkaz nejde otevřít") }
+        }
+        b.show()
+    }
+
+    // ---------- skenování dokumentů ----------
+
+    private fun startScan() {
+        if (recording != null || countdown != null || series != null) return
+        if (treeDir() == null) { pickFolder.launch(null); return }
+        val o = com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.Builder()
+            .setGalleryImportAllowed(false)
+            .setPageLimit(20)
+            .setScannerMode(com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+            .setResultFormats(
+                com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.RESULT_FORMAT_JPEG,
+                com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.RESULT_FORMAT_PDF
+            )
+            .build()
+        say("Otevírám skenování…")
+        com.google.mlkit.vision.documentscanner.GmsDocumentScanning.getClient(o).getStartScanIntent(this)
+            .addOnSuccessListener { sender -> scanDoc.launch(androidx.activity.result.IntentSenderRequest.Builder(sender).build()) }
+            .addOnFailureListener { e -> say("Skenování nejde spustit: ${e.message}", keep = true) }
+    }
+
+    private fun onScanned(data: Intent?) {
+        val res = com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult.fromActivityResultIntent(data) ?: return
+        val pages = res.pages?.map { it.imageUri } ?: emptyList()
+        val pdf = res.pdf?.uri
+        if (pages.isEmpty() && pdf == null) return
+        AlertDialog.Builder(this)
+            .setTitle("Uložit sken (${pages.size} str.)")
+            .setItems(arrayOf("PDF", "Fotky", "PDF i fotky")) { _, w -> saveScan(if (w != 1) pdf else null, if (w != 0) pages else emptyList()) }
+            .setNegativeButton("Zahodit", null)
+            .setCancelable(false)
+            .show()
+    }
+
+    private fun saveScan(pdf: Uri?, pages: List<Uri>) {
+        val name = fileName(Date(), "sken")
+        say("Ukládám sken…", keep = true)
+        ioExecutor.execute {
+            val r = runCatching {
+                fun copy(from: Uri, out: java.io.OutputStream) =
+                    (contentResolver.openInputStream(from) ?: throw IllegalStateException("sken nejde načíst")).use { it.copyTo(out) }
+                if (pdf != null) saveFile("application/pdf", name) { copy(pdf, it) }
+                pages.forEachIndexed { i, p -> saveFile("image/jpeg", if (pages.size > 1) "${name}_${i + 1}" else name) { copy(p, it) } }
+            }
+            runOnUiThread { say(if (r.isSuccess) "Sken uložen: $name" else "Sken neuložen: ${r.exceptionOrNull()?.message}", keep = r.isFailure) }
+        }
+    }
+
+    // ---------- panorama ----------
+
+    private class PanoRun(val bmp: Bitmap, val turn: Int, val w: Int, val h: Int) {
+        val stitch = PanoStitcher(w, h, minOf(9000, 11_500_000 / h))
+        val px = IntArray(bmp.width * bmp.height)
+        val frame = if (turn == 0) px else IntArray(px.size)
+        var misses = 0
+        @Volatile var stop = false
+    }
+    private var pano: PanoRun? = null
+
+    @androidx.annotation.OptIn(markerClass = [androidx.camera.camera2.interop.ExperimentalCamera2Interop::class])
+    private fun startPano() {
+        if (pano != null || savingBusy) return
+        if (treeDir() == null) {
+            Toast.makeText(this, "Nejdřív vyber složku", Toast.LENGTH_SHORT).show()
+            pickFolder.launch(null)
+            return
+        }
+        if (PreviewGrab.surface(preview) == null) { say("Kamera se ještě spouští…"); return }
+        stopTracking()
+        // obraz se skládá ve směru scény i při telefonu na šířku
+        val turn = when (rotation) { Surface.ROTATION_90 -> -1; Surface.ROTATION_270 -> 1; else -> 0 }
+        val b = Bitmap.createBitmap(1080, 1440, Bitmap.Config.ARGB_8888)
+        val r = if (turn == 0) PanoRun(b, 0, 1080, 1440) else PanoRun(b, turn, 1440, 1080)
+        pano = r
+        // stejný jas a barvy po celé šířce
+        camera?.let { c ->
+            runCatching {
+                Camera2CameraControl.from(c.cameraControl).addCaptureRequestOptions(
+                    androidx.camera.camera2.interop.CaptureRequestOptions.Builder()
+                        .setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, true)
+                        .setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, true)
+                        .build()
+                )
+            }
+        }
+        panoView.turn = -90f * turn
+        panoView.update(0f, 0, 0f, false)
+        panoView.visibility = View.VISIBLE
+        say("Otáčej pomalu doleva nebo doprava, ťuknutím na spoušť skončíš", keep = true)
+        updateModeUi()
+        panoGrab(r)
+    }
+
+    /** Další snímek náhledu (hlavní vlákno). */
+    private fun panoGrab(r: PanoRun) {
+        if (pano !== r) return
+        if (r.stop || !PreviewGrab.grab(preview, r.bmp, grabHandler) { ok -> panoStep(r, ok) }) grabHandler.post { panoSave(r) }
+    }
+
+    private fun panoStep(r: PanoRun, ok: Boolean) {
+        if (r.stop) { panoSave(r); return }
+        val st = if (!ok) PanoStitcher.State.LOST else {
+            val sw = r.bmp.width; val sh = r.bmp.height
+            r.bmp.getPixels(r.px, 0, sw, 0, 0, sw, sh)
+            if (r.turn != 0) {
+                var i = 0
+                for (y in 0 until r.h) for (x in 0 until r.w) {
+                    r.frame[i++] = if (r.turn < 0) r.px[x * sw + sw - 1 - y] else r.px[(sh - 1 - x) * sw + y]
+                }
+            }
+            r.stitch.add(r.frame)
+        }
+        r.misses = if (st == PanoStitcher.State.LOST) r.misses + 1 else 0
+        if (st == PanoStitcher.State.FULL || r.misses > 30) { panoSave(r); return }
+        val p = r.stitch.progress; val d = r.stitch.dir; val y = r.stitch.drift
+        runOnUiThread {
+            if (pano !== r) return@runOnUiThread
+            val warn = r.misses > 2
+            panoView.update(p, d, y, warn || abs(y) > 0.12f)
+            say(when {
+                warn -> "Moc rychle – vrať se kousek zpět"
+                y > 0.12f -> "Telefon trochu výš"
+                y < -0.12f -> "Telefon trochu níž"
+                d > 0 -> "Pokračuj pomalu doprava"
+                d < 0 -> "Pokračuj pomalu doleva"
+                else -> "Otáčej pomalu doleva nebo doprava"
+            }, keep = true)
+            panoGrab(r)
+        }
+    }
+
+    private fun finishPano() { pano?.stop = true }
+
+    /** Složit a uložit (vlákno náhledu). */
+    private fun panoSave(r: PanoRun) {
+        r.stop = true
+        runOnUiThread {
+            panoView.visibility = View.GONE
+            say("Ukládám panorama…", keep = true)
+        }
+        val msg = runCatching {
+            val p = r.stitch.finish() ?: return@runCatching null
+            val b = Bitmap.createBitmap(p.px, p.w, p.h, Bitmap.Config.ARGB_8888)
+            val o = java.io.ByteArrayOutputStream()
+            b.compress(Bitmap.CompressFormat.JPEG, prefs.getInt(KEY_JPEG, 95), o)
+            b.recycle()
+            val data = JpegThumb.add(stampExif(o.toByteArray(), currentGps()))
+            saveFile("image/jpeg", fileName(Date(), "pano")) { it.write(data) }
+        }
+        runOnUiThread {
+            if (pano === r) pano = null
+            if (camera != null) faceFocus.restore()
+            updateModeUi()
+            val e = msg.exceptionOrNull()
+            say(when {
+                e != null -> "Panorama se nepovedlo: ${e.message ?: e.javaClass.simpleName}"
+                msg.getOrNull() == null -> "Panorama neuloženo – telefon se skoro neotočil"
+                else -> "Uloženo: ${msg.getOrNull()}"
+            }, keep = e != null)
+        }
     }
 
     // ---------- video ----------
@@ -2503,6 +3202,10 @@ class MainActivity : ComponentActivity() {
         recPaused = false
         flipBtn.visibility = if (rec) View.INVISIBLE else View.VISIBLE
         pauseBtn.visibility = if (rec) View.VISIBLE else View.GONE
+        // vlevo místo galerie focení při nahrávání
+        thumbInner.visibility = if (rec) View.GONE else View.VISIBLE
+        snapBtn.visibility = if (rec && !quickVideo) View.VISIBLE else View.GONE
+        if (rec) scheduleDim() else undim()
         updatePauseUi()
         for (i in 0 until modeRow.childCount) modeRow.getChildAt(i).isEnabled = en
         updateModeUi()
@@ -3455,7 +4158,7 @@ class MainActivity : ComponentActivity() {
                 val moved = runCatching { DocumentsContract.moveDocument(contentResolver, cur, src.uri, dest.uri) }.getOrNull()
                     ?: run {
                         // úložiště přesun neumí → zkopírovat a původní smazat
-                        val mime = contentResolver.getType(cur) ?: if (item.isVideo) "video/mp4" else "image/jpeg"
+                        val mime = contentResolver.getType(cur) ?: if (item.isVideo) "video/mp4" else if (MediaLoader.isPdf(cur)) "application/pdf" else "image/jpeg"
                         val nf = dest.createFile(mime, name) ?: throw IllegalStateException("kopie selhala")
                         Originals.open(this, cur)!!.use { inp ->
                             contentResolver.openOutputStream(nf.uri)!!.use { o -> inp.copyTo(o, 256 * 1024) }
@@ -4233,7 +4936,13 @@ class MainActivity : ComponentActivity() {
             img.onVertical = { up -> setDetails(up) }
             vwrap.onVertical = img.onVertical
             img.onTap = {
-                if (detailsOpen) setDetails(false) else {
+                val doc = items.getOrNull(idx)?.uri?.takeIf { MediaLoader.isPdf(it) }
+                if (detailsOpen) setDetails(false)
+                else if (doc != null) runCatching {
+                    // v náhledu je jen první strana, celý dokument ukáže prohlížeč PDF
+                    startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(doc, "application/pdf").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                }.onFailure { Toast.makeText(this, "V telefonu není prohlížeč PDF", Toast.LENGTH_SHORT).show() }
+                else {
                 val v = if (bottom.visibility == View.VISIBLE) View.GONE else View.VISIBLE
                 bottom.visibility = v
                 title.visibility = v
@@ -4912,7 +5621,7 @@ class MainActivity : ComponentActivity() {
             jpegValues.indexOf(prefs.getInt(KEY_JPEG, 95)).let { if (it < 0) 1 else it }
         )
         val fast = sSpinner(listOf("Rychlost (kratší prodleva)", "Kvalita (pomalejší)"), if (prefs.getBoolean(KEY_FAST, true)) 0 else 1)
-        val blur = sSpinner(listOf("Slabé", "Mírné", "Střední", "Silné", "Velmi silné"), prefs.getInt(KEY_BLUR, 3) - 1)
+        val selfie = sCheck("Selfie uložit tak, jak je vidět v náhledu", prefs.getBoolean(KEY_SELFIE, false))
         box.addView(sLabel("Rozlišení"))
         box.addView(photoRes)
         box.addView(sLabel("Kvalita JPEG"))
@@ -4921,17 +5630,23 @@ class MainActivity : ComponentActivity() {
         box.addView(fast)
         if (bokehAvailable) {
             box.addView(sLabel("Portrét"))
-            box.addView(sNote("Rozmazání pozadí dělá fotoaparát telefonu."))
+            box.addView(sNote("Rozmazání pozadí dělá fotoaparát telefonu. " + when (prefs.getInt(KEY_STRENGTH_INFO, 0)) {
+                1 -> "Intenzitu jde nastavit pravítkem v režimu PORTRÉT."
+                2 -> "Nastavení intenzity telefon aplikacím nepovoluje, pravítko se proto neukazuje."
+                else -> "Jestli jde nastavit intenzita, se zjistí po zapnutí režimu PORTRÉT."
+            }))
         } else {
-            box.addView(sLabel("Síla rozmazání pozadí (Portrét)"))
-            box.addView(blur)
+            box.addView(sLabel("Portrét"))
+            box.addView(sNote("Pozadí rozmazává aplikace, intenzita se nastavuje pravítkem v režimu PORTRÉT."))
         }
+        box.addView(sLabel("Přední kamera"))
+        box.addView(selfie)
         val save: () -> Unit = {
             prefs.edit()
                 .putInt(KEY_PHOTO_RES, photoRes.selectedItemPosition)
                 .putInt(KEY_JPEG, jpegValues[jpeg.selectedItemPosition])
                 .putBoolean(KEY_FAST, fast.selectedItemPosition == 0)
-                .putInt(KEY_BLUR, blur.selectedItemPosition + 1)
+                .putBoolean(KEY_SELFIE, selfie.isChecked)
                 .apply()
         }
         save
@@ -4958,6 +5673,12 @@ class MainActivity : ComponentActivity() {
         box.addView(audio)
         box.addView(sLabel("Rychlost přechodu na předvolbu zoomu (video)"))
         box.addView(zoomSpeed)
+        val dimMin = listOf(0, 1, 2, 5, 10)
+        val dim = sSpinner(listOf("Vypnuto", "Po 1 minutě", "Po 2 minutách", "Po 5 minutách", "Po 10 minutách"),
+            dimMin.indexOf(prefs.getInt(KEY_DIM, 0)).coerceAtLeast(0))
+        box.addView(sLabel("Ztmavit displej při nahrávání"))
+        box.addView(dim)
+        box.addView(sNote("Šetří baterii, nahrávání běží dál. První ťuknutí displej jen rozsvítí."))
         val save: () -> Unit = {
             prefs.edit()
                 .putInt(KEY_VIDEO_Q, videoQ.selectedItemPosition)
@@ -4965,6 +5686,7 @@ class MainActivity : ComponentActivity() {
                 .putBoolean(KEY_STAB, stab.isChecked)
                 .putBoolean(KEY_AUDIO, audio.isChecked)
                 .putInt(KEY_ZOOM_SPEED, zoomSpeed.selectedItemPosition)
+                .putInt(KEY_DIM, dimMin[dim.selectedItemPosition.coerceIn(0, 4)])
                 .apply()
             if (mode == Mode.VIDEO && audio.isChecked &&
                 ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
@@ -5005,8 +5727,25 @@ class MainActivity : ComponentActivity() {
         box.addView(soundShot)
         box.addView(volLabel)
         box.addView(vol)
-        box.addView(sNote("Hlasitost se násobí hlasitostí Oznámení v telefonu. Ve ztlumeném telefonu se žádný zvuk nepřehraje. Tlačítka hlasitosti fungují jako spoušť."))
+        box.addView(sNote("Hlasitost se násobí hlasitostí Oznámení v telefonu. Ve ztlumeném telefonu se žádný zvuk nepřehraje."))
+        val floatCb = sCheck("Posuvná spoušť", prefs.getBoolean(KEY_FLOAT, false))
+        val quickCb = sCheck("Rychlá spoušť (fotí už při dotyku)", prefs.getBoolean(KEY_QUICK_TAP, false))
+        val volKeys = sSpinner(listOf("Spoušť", "Zoom", "Hlasitost telefonu"), prefs.getInt(KEY_VOLUME_KEYS, 0))
+        box.addView(floatCb)
+        box.addView(sNote("Druhá spoušť v obraze, tažením ji dáš, kam potřebuješ. Ve VIDEU není."))
+        box.addView(quickCb)
+        box.addView(sNote("Se zapnutou rychlou spouští nefunguje podržení spodní spouště; na posuvné funguje dál."))
+        box.addView(sLabel("Tlačítka hlasitosti"))
+        box.addView(volKeys)
         box.addView(Ui.section(this, "Časovač"))
+        val shotValues = listOf(1, 3, 5, 7)
+        val shotsSp = sSpinner(listOf("1 fotka", "3 fotky", "5 fotek", "7 fotek"), shotValues.indexOf(timerShots()).coerceAtLeast(0))
+        val gapValues = listOf(10, 15, 20, 25, 30)
+        val gapSp = sSpinner(listOf("1 s", "1,5 s", "2 s", "2,5 s", "3 s"), gapValues.indexOf(prefs.getInt(KEY_TIMER_GAP, 20)).coerceAtLeast(0))
+        box.addView(sLabel("Kolik fotek po odpočtu"))
+        box.addView(shotsSp)
+        box.addView(sLabel("Rozestup fotek"))
+        box.addView(gapSp)
         box.addView(soundTimer)
         box.addView(blinkCb)
         box.addView(sNote("Svítilna blikne každou sekundu, před vyfocením 3× rychle. Záblesky jsou co nejkratší (30–60 ms podle okolního světla). Časovač a focení dlaní se zapínají v liště ⠿ dole (tlačítko Časovač)."))
@@ -5029,8 +5768,23 @@ class MainActivity : ComponentActivity() {
         box.addView(palmCb)
         box.addView(sNote("Ukaž do kamery otevřenou dlaň → vyfotí se za 2 s (nebo za čas časovače). " +
             "Funguje ve FOTO, PRO a softwarovém PORTRÉTU, ne ve VIDEU, v NOCI a s HDR. Mírně víc zatěžuje baterii."))
+        val keepMode = sCheck("Režim (FOTO, VIDEO…)", prefs.getBoolean(KEY_KEEP_MODE, true))
+        val keepCam = sCheck("Přední / zadní kamera", prefs.getBoolean(KEY_KEEP_CAM, true))
+        val keepFlash = sCheck("Blesk a časovač", prefs.getBoolean(KEY_KEEP_FLASH, true))
+        val keepFx = sCheck("Filtr a barvy", prefs.getBoolean(KEY_KEEP_FX, true))
+        box.addView(Ui.section(this, "Pamatovat po zavření aplikace"))
+        for (c in listOf(keepMode, keepCam, keepFlash, keepFx)) box.addView(c)
         val save: () -> Unit = {
             prefs.edit()
+                .putBoolean(KEY_FLOAT, floatCb.isChecked)
+                .putBoolean(KEY_QUICK_TAP, quickCb.isChecked)
+                .putInt(KEY_VOLUME_KEYS, volKeys.selectedItemPosition)
+                .putInt(KEY_TIMER_SHOTS, shotValues[shotsSp.selectedItemPosition.coerceIn(0, 3)])
+                .putInt(KEY_TIMER_GAP, gapValues[gapSp.selectedItemPosition.coerceIn(0, 4)])
+                .putBoolean(KEY_KEEP_MODE, keepMode.isChecked)
+                .putBoolean(KEY_KEEP_CAM, keepCam.isChecked)
+                .putBoolean(KEY_KEEP_FLASH, keepFlash.isChecked)
+                .putBoolean(KEY_KEEP_FX, keepFx.isChecked)
                 .putInt(KEY_HOLD, hold.selectedItemPosition)
                 .putBoolean(KEY_VIBRATE, vib.isChecked)
                 .putBoolean(KEY_SOUND_SHOT, soundShot.isChecked)
@@ -5048,12 +5802,16 @@ class MainActivity : ComponentActivity() {
     private fun showDisplaySettings(onClosed: () -> Unit) = categoryDialog("Zobrazení", onClosed) { box ->
         val gridCb = sCheck("Mřížka (třetiny)", prefs.getBoolean(KEY_GRID, false))
         val levelCb = sCheck("Vodováha", prefs.getBoolean(KEY_LEVEL, false))
+        val qrCb = sCheck("Číst QR kódy v náhledu (FOTO)", prefs.getBoolean(KEY_QR, true))
         box.addView(gridCb)
         box.addView(levelCb)
+        box.addView(qrCb)
+        box.addView(sNote("Přečtený kód se ukáže nahoře. Nic se neotevře samo, nejdřív uvidíš celou adresu."))
         val save: () -> Unit = {
             prefs.edit()
                 .putBoolean(KEY_GRID, gridCb.isChecked)
                 .putBoolean(KEY_LEVEL, levelCb.isChecked)
+                .putBoolean(KEY_QR, qrCb.isChecked)
                 .apply()
             updateTopBar()
             if (levelCb.isChecked) level.start() else level.stop()
@@ -5698,7 +6456,28 @@ class MainActivity : ComponentActivity() {
         const val KEY_ZOOM_SPEED = "zoomSpeed"
         const val KEY_FPS = "fps"
         const val KEY_STAB = "stab"
+        /** Intenzita rozmazání portrétu 0–7. */
         const val KEY_BLUR = "blur"
+        const val KEY_STRENGTH_INFO = "strengthInfo"
+        const val KEY_EFFECT = "portraitEffect"
+        const val KEY_FILTER = "filter"
+        const val KEY_FX_TEMP = "fxTemp"
+        const val KEY_FX_CON = "fxContrast"
+        const val KEY_FX_SAT = "fxSaturation"
+        const val KEY_SELFIE = "selfieAsPreview"
+        const val KEY_FLOAT = "floatShutter"
+        const val KEY_FLOAT_X = "floatShutterX"
+        const val KEY_FLOAT_Y = "floatShutterY"
+        const val KEY_QUICK_TAP = "quickTap"
+        const val KEY_VOLUME_KEYS = "volumeKeys"
+        const val KEY_TIMER_SHOTS = "timerShots"
+        const val KEY_TIMER_GAP = "timerGap"
+        const val KEY_DIM = "dimMinutes"
+        const val KEY_QR = "readQr"
+        const val KEY_KEEP_MODE = "keepMode"
+        const val KEY_KEEP_CAM = "keepCamera"
+        const val KEY_KEEP_FLASH = "keepFlash"
+        const val KEY_KEEP_FX = "keepFx"
         const val HOLD_VIDEO = 0
         const val HOLD_BURST = 1
         const val FOCUS_STEPS = 40
