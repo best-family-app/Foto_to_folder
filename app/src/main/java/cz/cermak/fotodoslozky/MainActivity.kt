@@ -4365,6 +4365,457 @@ class MainActivity : ComponentActivity() {
         load()
     }
 
+    // ---------- Přesunout sem: z jiných složek telefonu do naší ----------
+
+    private var afterAllFiles: (() -> Unit)? = null
+    private val askAllFiles = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        val done = afterAllFiles
+        afterAllFiles = null
+        if (canMoveFiles()) done?.invoke()
+        else Toast.makeText(this, "Bez povolení soubory přesunout nejde", Toast.LENGTH_LONG).show()
+    }
+
+    /** Přístup ke všem souborům umí Android 11 a novější. */
+    private fun moveInSupported() = Build.VERSION.SDK_INT >= 30
+    private fun canMoveFiles() = Build.VERSION.SDK_INT >= 30 && android.os.Environment.isExternalStorageManager()
+
+    private fun treePath(): java.io.File? {
+        val t = treeUri() ?: return null
+        return FileMover.pathOf(android.provider.DocumentsContract.getTreeDocumentId(t),
+            android.os.Environment.getExternalStorageDirectory().path)?.let { java.io.File(it) }
+    }
+
+    private fun openMoveIn(onDone: () -> Unit) {
+        if (treeUri() == null) { pickFolder.launch(null); return }
+        if (treePath() == null) {
+            Toast.makeText(this, "Složka pro ukládání není v paměti telefonu, přesun do ní nejde", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (canMoveFiles()) { showMoveIn(onDone); return }
+        AlertDialog.Builder(this)
+            .setTitle("Přístup ke všem souborům")
+            .setMessage("Aby šlo fotky z jiných složek opravdu přesunout (ne kopírovat) a zachovat jim datum, potřebuje aplikace " +
+                "přístup ke všem souborům. Použije ho jen pro Přesunout sem a v nastavení Androidu ho jde kdykoli vypnout.\n\n" +
+                "Na další obrazovce zapni přepínač u Foto do složky a vrať se zpět.")
+            .setPositiveButton("Pokračovat") { _, _ ->
+                afterAllFiles = { showMoveIn(onDone) }
+                if (Build.VERSION.SDK_INT >= 30) runCatching {
+                    askAllFiles.launch(Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
+                }.onFailure {
+                    runCatching { askAllFiles.launch(Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+                }
+            }
+            .setNegativeButton("Teď ne", null)
+            .show()
+    }
+
+    /** Řádek nebo dlaždice v okně Přesunout sem. */
+    private sealed class MoveEntry {
+        class Folder(val dir: java.io.File, val name: String, val info: String, val uri: Uri?, val video: Boolean, val album: Boolean) : MoveEntry()
+        object Browse : MoveEntry()
+        class Media(val file: java.io.File, val uri: Uri, val video: Boolean) : MoveEntry()
+    }
+
+    private fun mediaKind(name: String): Int = when (name.substringAfterLast('.', "").lowercase()) {
+        "jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "bmp", "dng" -> 1
+        "mp4", "mov", "3gp", "mkv", "webm", "avi" -> 2
+        "pdf" -> 3
+        else -> 0
+    }
+
+    /** Složky s fotkami a videi podle databáze telefonu (bez naší složky), nejnovější první. */
+    private fun mediaAlbums(own: java.io.File): List<MoveEntry.Folder> {
+        class A(var n: Int, val uri: Uri, val video: Boolean)
+        val out = LinkedHashMap<String, A>()
+        val files = android.provider.MediaStore.Files.getContentUri("external")
+        val cols = arrayOf(android.provider.MediaStore.MediaColumns._ID, android.provider.MediaStore.MediaColumns.DATA,
+            android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE)
+        contentResolver.query(files, cols, "${android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE} IN (1,3)", null,
+            "${android.provider.MediaStore.MediaColumns.DATE_MODIFIED} DESC")?.use { c ->
+            while (c.moveToNext()) {
+                val path = c.getString(1) ?: continue
+                if (path.startsWith(own.path + "/")) continue
+                val dir = path.substringBeforeLast('/')
+                val a = out[dir]
+                if (a != null) a.n++ else out[dir] = A(1, android.content.ContentUris.withAppendedId(files, c.getLong(0)), c.getInt(2) == 3)
+            }
+        }
+        val root = android.os.Environment.getExternalStorageDirectory().path
+        return out.map { (d, a) ->
+            val rel = d.removePrefix("$root/")
+            val name = when (rel) {
+                "DCIM/Camera" -> "Fotoaparát"
+                "Download" -> "Stažené"
+                "DCIM/Screenshots", "Pictures/Screenshots" -> "Snímky obrazovky"
+                else -> rel.substringAfterLast('/')
+            }
+            MoveEntry.Folder(java.io.File(d), name, "${a.n} · $rel", a.uri, a.video, true)
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility", "SetTextI18n")
+    private fun showMoveIn(onDone: () -> Unit) {
+        val own = treePath() ?: return
+        val dlg = android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        var sub = prefs.getString(KEY_SUB, "")!!.split('/').map { it.trim().safe() }.filter { it.isNotEmpty() }.joinToString("/")
+        val entries = ArrayList<MoveEntry>()
+        val selected = linkedSetOf<String>()
+        var here: java.io.File? = null          // otevřená složka; null = přehled složek
+        var browsing = false                    // přišlo se přes Procházet soubory
+        var busy = false
+        var changed = false
+        var lastMoved: List<FileMover.Moved> = emptyList()
+        var gen = 0
+        val thumbs = bitmapCache()
+        val rootDir = android.os.Environment.getExternalStorageDirectory()
+
+        fun label(size: Float, color: Int = Color.WHITE) = TextView(this).apply { textSize = size; setTextColor(color) }
+        val back = TextView(this).apply {
+            setCompoundDrawables(Ui.icon(this@MainActivity, R.drawable.ic_close, Color.WHITE, 24), null, null, null)
+            contentDescription = "Zavřít"
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+        }
+        val title = label(18f).apply {
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setPadding(dp(16), dp(10), dp(4), dp(10))
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        }
+        val path = label(15f).apply {
+            setPadding(dp(16), dp(8), dp(8), dp(8))
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.START
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        }
+        val all = label(14f, ACCENT).apply { setPadding(dp(12), dp(10), dp(16), dp(10)) }
+        val info = label(14f).apply {
+            setPadding(dp(16), dp(10), dp(8), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        }
+        val undo = label(15f, ACCENT).apply {
+            text = "Vrátit"
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+        }
+        val doneBar = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = Ui.round(this@MainActivity, Ui.SURFACE2, 16)
+            visibility = View.GONE
+            addView(info); addView(undo)
+        }
+        val moveBtn = Button(this).apply { isAllCaps = false; textSize = 16f; visibility = View.GONE }
+        Ui.filled(moveBtn)
+        val empty = label(15f, Ui.TEXT2).apply { gravity = Gravity.CENTER; text = "Načítám…"; setPadding(dp(32), 0, dp(32), 0) }
+        val grid = android.widget.GridView(this).apply {
+            verticalSpacing = dp(3)
+            horizontalSpacing = dp(3)
+            stretchMode = android.widget.GridView.STRETCH_COLUMN_WIDTH
+            setPadding(dp(8), 0, dp(8), dp(8))
+            clipToPadding = false
+            selector = android.graphics.drawable.ColorDrawable(0)
+        }
+
+        fun media() = entries.filterIsInstance<MoveEntry.Media>()
+        fun count(n: Int) = if (n == 1) "1 soubor" else if (n in 2..4) "$n soubory" else "$n souborů"
+        fun targetName() = sub.ifEmpty { own.name }
+        fun update() {
+            title.text = "Přesunout do: ${targetName()} ▾"
+            title.contentDescription = "Přesunout do ${targetName()}, ťuknutím změnit složku"
+            val h = here
+            path.text = if (h == null) "Vyber složku v telefonu" else "‹  " + h.path.removePrefix(rootDir.path).trim('/').ifEmpty { "Paměť telefonu" }
+            val m = media()
+            all.visibility = if (m.isEmpty()) View.GONE else View.VISIBLE
+            all.text = if (selected.size == m.size) "Zrušit výběr" else "Vybrat vše (${m.size})"
+            moveBtn.visibility = if (selected.isEmpty()) View.GONE else View.VISIBLE
+            moveBtn.isEnabled = !busy
+            if (!busy) moveBtn.text = "Přesunout ${count(selected.size)}"
+            doneBar.visibility = if (lastMoved.isNotEmpty() && selected.isEmpty()) View.VISIBLE else View.GONE
+        }
+
+        class H(val img: android.widget.ImageView, val check: TextView, val t1: TextView, val t2: TextView, val tile: Boolean) { var key = "" }
+        val adapter = object : android.widget.BaseAdapter() {
+            override fun getCount() = entries.size
+            override fun getItem(p: Int) = entries[p]
+            override fun getItemId(p: Int) = p.toLong()
+            override fun getViewTypeCount() = 2
+            override fun getItemViewType(p: Int) = if (entries[p] is MoveEntry.Media && !browsing) 1 else 0
+
+            fun build(tile: Boolean): View {
+                val img = android.widget.ImageView(this@MainActivity).apply { scaleType = android.widget.ImageView.ScaleType.CENTER_CROP }
+                val check = TextView(this@MainActivity)
+                val t1 = label(16f).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE }
+                val t2 = label(13f, Ui.TEXT2).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE }
+                val v: View = if (tile) android.widget.FrameLayout(this@MainActivity).apply {
+                    setBackgroundColor(Ui.SURFACE2)
+                    addView(img, android.widget.FrameLayout.LayoutParams(-1, -1))
+                    addView(check, android.widget.FrameLayout.LayoutParams(dp(24), dp(24), Gravity.TOP or Gravity.END).apply { setMargins(0, dp(6), dp(6), 0) })
+                    addView(t2.apply {
+                        textSize = 11f; setTextColor(Color.WHITE); setBackgroundColor(0x80000000.toInt()); setPadding(dp(5), dp(1), dp(5), dp(1))
+                    }, android.widget.FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START))
+                    layoutParams = android.widget.AbsListView.LayoutParams(-1, (resources.displayMetrics.widthPixels - dp(22)) / 3)
+                } else LinearLayout(this@MainActivity).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(8), dp(6), dp(12), dp(6))
+                    Ui.clipRound(img, 10)
+                    addView(img, LinearLayout.LayoutParams(dp(56), dp(56)))
+                    addView(LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(14), 0, dp(8), 0)
+                        addView(t1); addView(t2)
+                    }, LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(check, LinearLayout.LayoutParams(dp(24), dp(24)))
+                    layoutParams = android.widget.AbsListView.LayoutParams(-1, -2)
+                }
+                v.tag = H(img, check, t1, t2, tile)
+                return v
+            }
+
+            override fun getView(p: Int, old: View?, parent: android.view.ViewGroup): View {
+                val e = entries[p]
+                val tile = getItemViewType(p) == 1
+                val v = old?.takeIf { (it.tag as H).tile == tile } ?: build(tile)
+                val h = v.tag as H
+                val g = gen
+                fun icon(res: Int) {
+                    h.key = ""
+                    h.img.scaleType = android.widget.ImageView.ScaleType.CENTER
+                    h.img.setBackgroundColor(Ui.SURFACE2)
+                    h.img.setImageDrawable(Ui.icon(this@MainActivity, res, ACCENT, 26))
+                }
+                fun thumb(uri: Uri, video: Boolean) {
+                    val k = uri.toString()
+                    h.key = k
+                    h.img.scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+                    h.img.setBackgroundColor(Ui.SURFACE2)
+                    val b = thumbs.get(k)
+                    h.img.setImageBitmap(b)
+                    if (b == null) thumbExecutor.execute {
+                        if (g != gen || h.key != k) return@execute
+                        val nb = runCatching { MediaLoader.loadThumb(this@MainActivity, uri, video, dp(120)) }.getOrNull() ?: return@execute
+                        thumbs.put(k, nb)
+                        runOnUiThread { if (h.key == k) h.img.setImageBitmap(nb) }
+                    }
+                }
+                when (e) {
+                    is MoveEntry.Browse -> {
+                        icon(R.drawable.ic_search)
+                        h.t1.text = "Procházet soubory"; h.t2.text = "Všechny složky v telefonu, i PDF"
+                        h.check.background = null
+                    }
+                    is MoveEntry.Folder -> {
+                        if (e.uri != null) thumb(e.uri, e.video) else icon(R.drawable.ic_folder)
+                        h.t1.text = e.name; h.t2.text = e.info
+                        h.check.background = null
+                    }
+                    is MoveEntry.Media -> {
+                        thumb(e.uri, e.video)
+                        val on = e.file.path in selected
+                        h.check.setBackgroundResource(if (on) R.drawable.check_on else R.drawable.check_off)
+                        if (tile) {
+                            h.t2.text = if (e.video) "▶" else ""
+                            h.t2.visibility = if (e.video) View.VISIBLE else View.GONE
+                            h.img.alpha = if (on) 0.6f else 1f
+                        } else {
+                            h.t1.text = e.file.name
+                            h.t2.text = fmtSize(e.file.length()) + " · " + SimpleDateFormat("d. M. yyyy H:mm", Locale.US).format(Date(e.file.lastModified()))
+                        }
+                        v.contentDescription = e.file.name + (if (on) ", vybráno" else "")
+                    }
+                }
+                return v
+            }
+        }
+
+        fun load() {
+            val my = ++gen
+            entries.clear()
+            selected.clear()
+            adapter.notifyDataSetChanged()
+            empty.text = "Načítám…"
+            update()
+            val dir = here
+            val full = browsing
+            ioExecutor.execute {
+                val list: List<MoveEntry> = runCatching {
+                    if (dir == null) mediaAlbums(own) + MoveEntry.Browse
+                    else {
+                        val kids = dir.listFiles()?.filter { !it.name.startsWith(".") } ?: emptyList()
+                        val dirs = if (!full) emptyList() else kids.filter { it.isDirectory && it.path != own.path }.sortedBy { it.name.lowercase() }
+                            .map { MoveEntry.Folder(it, it.name, "složka", null, false, false) }
+                        dirs + kids.filter { it.isFile && mediaKind(it.name) > 0 }.map { it to it.lastModified() }.sortedByDescending { it.second }
+                            .map { (f, _) -> MoveEntry.Media(f, Uri.fromFile(f), mediaKind(f.name) == 2) }
+                    }
+                }.getOrDefault(emptyList())
+                runOnUiThread {
+                    if (my != gen) return@runOnUiThread
+                    grid.numColumns = if (dir != null && !full) 3 else 1
+                    entries.addAll(list)
+                    grid.adapter = adapter
+                    empty.text = "Tady nejsou žádné fotky, videa ani PDF."
+                    update()
+                }
+            }
+        }
+
+        /** O úroveň zpět; false = už jsme na začátku. */
+        fun up(): Boolean {
+            val h = here ?: return false
+            if (browsing && h.path != rootDir.path) here = h.parentFile else { here = null; browsing = false }
+            load()
+            return true
+        }
+
+        fun rescan(list: List<FileMover.Moved>) {
+            val p = list.flatMap { listOf(it.from.path, it.to.path) }.toTypedArray()
+            if (p.isNotEmpty()) android.media.MediaScannerConnection.scanFile(applicationContext, p, null, null)
+        }
+
+        fun problems(r: FileMover.Result, what: String) {
+            if (r.failed.isEmpty()) return
+            AlertDialog.Builder(this)
+                .setTitle("$what: ${count(r.failed.size)} ne")
+                .setMessage("Zůstaly na původním místě:\n\n" + r.failed.take(10).joinToString("\n") { "${it.first} – ${it.second}" } +
+                    (if (r.failed.size > 10) "\n… a další ${r.failed.size - 10}" else ""))
+                .setPositiveButton("OK", null)
+                .show()
+        }
+
+        moveBtn.setOnClickListener {
+            val files = media().map { it.file }.filter { it.path in selected }
+            if (busy || files.isEmpty()) return@setOnClickListener
+            busy = true
+            update()
+            val base = if (sub.isEmpty()) own else java.io.File(own, sub)
+            val byDate = prefs.getBoolean(KEY_BY_DATE, false)
+            val to = targetName()
+            ioExecutor.execute {
+                val r = FileMover.move(files, { f ->
+                    // „Podsložka podle data“: podle data souboru, ne podle dneška
+                    if (byDate) java.io.File(base, SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(f.lastModified()))) else base
+                }) { i -> if (i % 10 == 0) runOnUiThread { moveBtn.text = "Přesouvám ${i + 1} / ${files.size}…" } }
+                rescan(r.moved)
+                runOnUiThread {
+                    busy = false
+                    if (r.moved.isNotEmpty()) { changed = true; lastMoved = r.moved }
+                    val gone = r.moved.map { it.from.path }.toSet()
+                    entries.removeAll { it is MoveEntry.Media && it.file.path in gone }
+                    selected.clear()
+                    info.text = "Přesunuto: ${count(r.moved.size)} do $to"
+                    adapter.notifyDataSetChanged()
+                    update()
+                    subDirCache.clear()
+                    refreshPending()
+                    refreshFolderCount()
+                    problems(r, "Nepřesunuto")
+                }
+            }
+        }
+        undo.setOnClickListener {
+            if (busy || lastMoved.isEmpty()) return@setOnClickListener
+            busy = true
+            val l = lastMoved
+            lastMoved = emptyList()
+            update()
+            ioExecutor.execute {
+                val r = FileMover.undo(l)
+                rescan(r.moved)
+                runOnUiThread {
+                    busy = false
+                    Toast.makeText(this, "Vráceno: ${count(r.moved.size)}", Toast.LENGTH_SHORT).show()
+                    load()
+                    refreshPending()
+                    refreshFolderCount()
+                    problems(r, "Nevráceno")
+                }
+            }
+        }
+        title.setOnClickListener { if (!busy) pickMoveTarget(1) { s -> sub = s; update() } }
+        path.setOnClickListener { if (!busy) up() }
+        back.setOnClickListener { dlg.dismiss() }
+        all.setOnClickListener {
+            val m = media()
+            if (busy) return@setOnClickListener
+            if (selected.size == m.size) selected.clear() else selected.addAll(m.map { it.file.path })
+            adapter.notifyDataSetChanged(); update()
+        }
+        grid.setOnItemClickListener { _, _, p, _ ->
+            if (busy) return@setOnItemClickListener
+            when (val e = entries.getOrNull(p)) {
+                is MoveEntry.Browse -> { browsing = true; here = rootDir; load() }
+                is MoveEntry.Folder -> { here = e.dir; load() }
+                is MoveEntry.Media -> {
+                    if (!selected.add(e.file.path)) selected.remove(e.file.path)
+                    adapter.notifyDataSetChanged(); update()
+                }
+                null -> {}
+            }
+        }
+        // podržení a tažení vybere souvislou řadu
+        var dragFrom = -1
+        var base: Set<String> = emptySet()
+        grid.setOnItemLongClickListener { _, _, p, _ ->
+            val e = entries.getOrNull(p) as? MoveEntry.Media ?: return@setOnItemLongClickListener false
+            if (busy) return@setOnItemLongClickListener true
+            dragFrom = p
+            base = selected.toSet()
+            selected.add(e.file.path)
+            grid.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            adapter.notifyDataSetChanged(); update()
+            true
+        }
+        grid.setOnTouchListener { v, e ->
+            if (dragFrom < 0) return@setOnTouchListener false
+            when (e.actionMasked) {
+                MotionEvent.ACTION_MOVE -> {
+                    val p = grid.pointToPosition(e.x.toInt(), e.y.toInt())
+                    if (p >= 0) {
+                        selected.clear(); selected.addAll(base)
+                        for (i in minOf(dragFrom, p)..maxOf(dragFrom, p)) (entries.getOrNull(i) as? MoveEntry.Media)?.let { selected.add(it.file.path) }
+                        adapter.notifyDataSetChanged(); update()
+                    }
+                    if (e.y > v.height - dp(60)) grid.smoothScrollBy(dp(40), 80) else if (e.y < dp(60)) grid.smoothScrollBy(-dp(40), 80)
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { dragFrom = -1; false }
+                else -> false
+            }
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xFF121214.toInt())
+            addView(LinearLayout(this@MainActivity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(28), dp(8), 0)
+                addView(title); addView(back)
+            })
+            addView(LinearLayout(this@MainActivity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(path); addView(all)
+            })
+            addView(android.widget.FrameLayout(this@MainActivity).apply {
+                addView(grid, android.widget.FrameLayout.LayoutParams(-1, -1))
+                addView(empty, android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
+            }, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(doneBar, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), dp(8), dp(12), dp(12)) })
+            addView(moveBtn, LinearLayout.LayoutParams(-1, dp(50)).apply { setMargins(dp(12), dp(8), dp(12), dp(12)) })
+        }
+        grid.emptyView = empty
+        dlg.setContentView(root)
+        dlg.setOnKeyListener { _, code, ev ->
+            if (code == KeyEvent.KEYCODE_BACK) {
+                // během přesunu nezavírat; jinak o úroveň zpět
+                if (ev.action == KeyEvent.ACTION_UP && !busy && !up()) dlg.dismiss()
+                true
+            } else false
+        }
+        dlg.setOnDismissListener { gen++; if (changed) onDone() }
+        dlg.show()
+        dlg.window?.let { w -> keepNavBar(w, root) }
+        load()
+    }
+
     /** Výběr cílové podsložky pro přesun ("" = hlavní složka). */
     private fun pickMoveTarget(count: Int, onPick: (String) -> Unit) {
         ioExecutor.execute {
@@ -4394,7 +4845,7 @@ class MainActivity : ComponentActivity() {
                                         setPadding(dp(20), dp(8), dp(20), 0)
                                         addView(input, LinearLayout.LayoutParams(-1, -2))
                                     })
-                                    .setPositiveButton("Přesunout") { _, _ ->
+                                    .setPositiveButton("Použít") { _, _ ->
                                         val v = input.text.toString().trim().safe()
                                         if (v.isNotEmpty()) onPick(v)
                                     }
@@ -4785,20 +5236,23 @@ class MainActivity : ComponentActivity() {
         // „Na serveru“ otevírá jinou obrazovku → samostatný řádek se šipkou, ne záložka
         val serverRow = TextView(this).apply {
             text = "Procházet server"
-            textSize = 15f
+            textSize = 14f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER_VERTICAL
-            compoundDrawablePadding = dp(12)
-            setCompoundDrawablesRelative(
-                Ui.icon(this@MainActivity, R.drawable.ic_server, ACCENT, 22), null,
-                Ui.icon(this@MainActivity, R.drawable.ic_chevron, Ui.TEXT2, 20), null
-            )
+            compoundDrawablePadding = dp(8)
+            setCompoundDrawablesRelative(Ui.icon(this@MainActivity, R.drawable.ic_server, ACCENT, 22), null, null, null)
             background = Ui.round(this@MainActivity, Ui.SURFACE2, 16)
-            setPadding(dp(16), dp(12), dp(14), dp(12))
+            setPadding(dp(12), dp(12), dp(8), dp(12))
         }
-        val serverWrap = android.widget.FrameLayout(this).apply {
-            setPadding(dp(16), dp(4), dp(16), dp(4))
-            addView(serverRow)
+        val moveInRow = TextView(this).apply {
+            text = "Přesunout sem"
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER_VERTICAL
+            compoundDrawablePadding = dp(8)
+            setCompoundDrawablesRelative(Ui.icon(this@MainActivity, R.drawable.ic_move_in, ACCENT, 22), null, null, null)
+            background = Ui.round(this@MainActivity, Ui.SURFACE2, 16)
+            setPadding(dp(12), dp(12), dp(8), dp(12))
         }
         val tabWrap = android.widget.FrameLayout(this).apply {
             setPadding(dp(16), dp(4), dp(16), dp(8))
@@ -5546,8 +6000,12 @@ class MainActivity : ComponentActivity() {
         box.addView(overallBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(10)).apply {
             marginStart = dp(24); marginEnd = dp(24); bottomMargin = dp(6)
         })
+        box.addView(LinearLayout(this).apply {
+            setPadding(dp(16), dp(4), dp(16), dp(4))
+            if (target != null) addView(serverRow, LinearLayout.LayoutParams(0, -1, 1f).apply { marginEnd = if (moveInSupported()) dp(8) else 0 })
+            if (moveInSupported()) addView(moveInRow, LinearLayout.LayoutParams(0, -1, 1f))
+        })
         if (target != null) {
-            box.addView(serverWrap)
             if (prefs.contains(UploadWorker.LAST_RESULT)) box.addView(TextView(this).apply {
                 text = "Poslední odeslání ›"; textSize = 13f; setTextColor(ACCENT)
                 setPadding(dp(24), dp(2), dp(24), dp(4))
@@ -5678,6 +6136,7 @@ class MainActivity : ComponentActivity() {
         }
         tabTodo.setOnClickListener { switchTab(false) }
         tabSent.setOnClickListener { switchTab(true) }
+        moveInRow.setOnClickListener { openMoveIn { reload() } }
         serverRow.setOnClickListener { target?.let { showServerBrowser(it) { dlg.dismiss() } } }
 
         obsRunning = androidx.lifecycle.Observer { busy ->
