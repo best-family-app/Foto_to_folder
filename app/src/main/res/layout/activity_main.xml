@@ -203,30 +203,6 @@
             android:textSize="13sp"
             android:visibility="gone" />
 
-        <!-- přečtený QR kód; ťuknutím se ukáže celý -->
-        <TextView
-            android:id="@+id/qr_pill"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="center_horizontal"
-            android:layout_marginTop="12dp"
-            android:background="@drawable/pill"
-            android:clickable="true"
-            android:drawablePadding="8dp"
-            android:ellipsize="end"
-            android:focusable="true"
-            android:gravity="center_vertical"
-            android:maxWidth="300dp"
-            android:paddingStart="14dp"
-            android:paddingTop="8dp"
-            android:paddingEnd="14dp"
-            android:paddingBottom="8dp"
-            android:singleLine="true"
-            android:textColor="#FFD54F"
-            android:textSize="14sp"
-            android:textStyle="bold"
-            android:visibility="gone" />
-
         <TextView
             android:id="@+id/update_pill"
             android:layout_width="wrap_content"
@@ -687,6 +663,58 @@
                 android:gravity="center"
                 android:orientation="horizontal" />
         </HorizontalScrollView>
+    </LinearLayout>
+
+    <!-- co je v záběru: dokument ke skenování, adresa z QR kódu -->
+    <LinearLayout
+        android:id="@+id/scene_box"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/scan_pill"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginBottom="12dp"
+            android:background="@drawable/dark_pill"
+            android:clickable="true"
+            android:drawablePadding="10dp"
+            android:ellipsize="end"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:maxWidth="280dp"
+            android:paddingStart="16dp"
+            android:paddingEnd="18dp"
+            android:singleLine="true"
+            android:text="Skenovat"
+            android:textColor="#FFFFFF"
+            android:textSize="15sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/qr_pill"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginBottom="12dp"
+            android:background="@drawable/dark_pill"
+            android:clickable="true"
+            android:drawablePadding="10dp"
+            android:ellipsize="end"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:maxWidth="280dp"
+            android:paddingStart="16dp"
+            android:paddingEnd="18dp"
+            android:singleLine="true"
+            android:textColor="#FFFFFF"
+            android:textSize="15sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
     </LinearLayout>
 
     <!-- posuvná spoušť (Nastavení → Ovládání → Spoušť) -->
