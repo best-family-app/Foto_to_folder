@@ -1,2 +1,2 @@
-Režimy dole: PORTRÉT, FOTO, VIDEO a DALŠÍ (PRO, NOC, PANORAMA) – všechny jsou celé vidět.
-Obraz 4:3 je posunutý nahoru, zoom leží pod ním.
+DALŠÍ: velký panel s režimy a tlačítko Upravit – režimy jde přetažením seřadit a přesouvat mezi panelem a spodním řádkem.
+Dokument v záběru aplikace pozná sama a nabídne Skenovat. Dokumenty i QR kódy fungují ve všech režimech.
