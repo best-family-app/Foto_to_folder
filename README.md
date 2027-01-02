@@ -13,6 +13,7 @@ Android aplikace: živý náhled kamery, každé klepnutí na spoušť (nebo tla
 - **Panorama** – pomalým otáčením telefonu do strany, skládá se z náhledu kamery
 - **Filtry a barvy** – hotové filtry, teplota, kontrast a sytost s živým náhledem
 - **Skenování dokumentů** – vyrovnání okrajů, uložení jako PDF nebo fotky (Služby Google Play); dokument v záběru se pozná sám a nabídne se sken; **QR kódy** přímo v náhledu
+- **Přesunout sem** – opravdový přesun fotek, videí a PDF z jiných složek telefonu se zachovaným datem (Android 11+, přístup ke všem souborům)
 - **Posuvná a rychlá spoušť**, časovač s 1–7 fotkami, focení při nahrávání videa, ztmavení displeje při nahrávání
 - **Blesk** vyp / auto / zap, **Světlo** (svítilna i při videu)
 - **Poměr stran** 4:3 / 16:9, **mřížka** třetin, **vodováha**, **přední / zadní** kamera
