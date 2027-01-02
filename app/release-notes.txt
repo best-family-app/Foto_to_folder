@@ -1,4 +1,2 @@
-Nový režim PANORAMA. PORTRÉT: efekty Barevný bod, High-key, Low-key a Barevné pozadí, intenzita rozmazání (když ji telefon umí).
-Filtry a barvy, skenování dokumentů do PDF nebo fotek, čtení QR kódů v náhledu.
-Posuvná spoušť, rychlá spoušť, časovač s více fotkami, volba tlačítek hlasitosti.
-VIDEO: vyfocení snímku při nahrávání, ztmavení displeje. Selfie uložené jako v náhledu. Volba, co si pamatovat po zavření.
+Režimy dole: PORTRÉT, FOTO, VIDEO a DALŠÍ (PRO, NOC, PANORAMA) – všechny jsou celé vidět.
+Obraz 4:3 je posunutý nahoru, zoom leží pod ním.
