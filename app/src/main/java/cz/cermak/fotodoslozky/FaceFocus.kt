@@ -36,6 +36,14 @@ class FaceOverlay @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
     private var boxes: List<RectF> = emptyList()
     private var active = -1
     private var track: RectF? = null
+    private var quads: List<FloatArray> = emptyList()
+
+    /** Bílé rohy kolem dokumentu a QR kódu; každý prvek = 4 body x, y v náhledu. */
+    fun marks(q: List<FloatArray>) {
+        if (q.isEmpty() && quads.isEmpty()) return
+        quads = q
+        invalidate()
+    }
 
     /** Rámeček sledovaného místa (ťuknutí do náhledu); null = skrýt. */
     fun track(r: RectF?) {
@@ -59,6 +67,21 @@ class FaceOverlay @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
             paint.color = if (i == active) Ui.ACCENT else 0xB3FFFFFF.toInt()
             paint.strokeWidth = (if (i == active) 2f else 1.3f) * d
             c.drawRoundRect(r, 10 * d, 10 * d, paint)
+        }
+        if (quads.isNotEmpty()) {
+            paint.color = 0xFFFFFFFF.toInt()
+            paint.strokeWidth = 2.5f * d
+            paint.strokeCap = Paint.Cap.ROUND
+            for (q in quads) for (i in 0 until 4) {
+                val x = q[2 * i]; val y = q[2 * i + 1]
+                for (k in intArrayOf((i + 1) % 4, (i + 3) % 4)) {
+                    val dx = q[2 * k] - x; val dy = q[2 * k + 1] - y
+                    val len = kotlin.math.hypot(dx, dy)
+                    if (len < 1f) continue
+                    val s = min(len * 0.3f, 24 * d) / len
+                    c.drawLine(x, y, x + dx * s, y + dy * s, paint)
+                }
+            }
         }
         track?.let { r ->
             paint.color = Ui.ACCENT

@@ -177,6 +177,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var filterBtn: TextView
     private lateinit var scanBtn: TextView
     private lateinit var qrPill: TextView
+    private lateinit var scanPill: TextView
+    private lateinit var sceneBox: View
     private lateinit var portraitPanel: LinearLayout
     private lateinit var filterPanel: LinearLayout
     private lateinit var panoView: PanoView
@@ -470,13 +472,17 @@ class MainActivity : ComponentActivity() {
         portraitPanel = findViewById(R.id.portrait_panel)
         filterPanel = findViewById(R.id.filter_panel)
         panoView = findViewById(R.id.pano)
-        Ui.startIcon(qrPill, R.drawable.ic_qr, ACCENT)
+        scanPill = findViewById(R.id.scan_pill)
+        sceneBox = findViewById(R.id.scene_box)
+        Ui.startIcon(qrPill, R.drawable.ic_qr, Color.WHITE, 22)
+        Ui.startIcon(scanPill, R.drawable.ic_scan, Color.WHITE, 22)
+        scanPill.setOnClickListener { hideScene(); startScan() }
         qrPill.setOnClickListener { showQr() }
         filterBtn.setOnClickListener { setQuickBar(false); setFilterPanel(true) }
         scanBtn.setOnClickListener { startScan() }
         snapBtn.setOnClickListener { takeSnapshot() }
         buildFxPanels()
-        findViewById<View>(R.id.bottom_box).addOnLayoutChangeListener { _, _, t, _, _, _, ot, _, _ -> if (t != ot) floatShutter.post { placeFloatShutter() } }
+        findViewById<View>(R.id.bottom_box).addOnLayoutChangeListener { _, _, t, _, _, _, ot, _, _ -> if (t != ot) floatShutter.post { placeFloatShutter(); placeScene() } }
         preview.previewStreamState.observe(this) { if (it == PreviewView.StreamState.STREAMING) { applyPreviewFx(); applyStrength() } }
         modeRow = findViewById(R.id.mode_row)
         zoomRow = findViewById(R.id.zoom_row)
@@ -788,6 +794,7 @@ class MainActivity : ComponentActivity() {
         finishPano()
         undim()
         ui.removeCallbacks(qrTick)
+        hideScene()
         level.stop()
         cancelCountdown()
         hideMoreModes()
@@ -1173,11 +1180,38 @@ class MainActivity : ComponentActivity() {
 
     private fun availableModes(): List<Mode> = Mode.entries.filter { it != Mode.NIGHT || nightAvailable }
 
-    /** Režimy v panelu DALŠÍ; v řádku zůstávají jen ty hlavní, aby se vešly celé. */
-    private fun moreModes(): List<Mode> = listOf(Mode.PRO, Mode.NIGHT, Mode.PANO).filter { it in availableModes() }
+    private fun modeList(key: String): List<Mode> =
+        prefs.getString(key, "")!!.split(',').mapNotNull { n -> Mode.entries.firstOrNull { it.name == n } }.distinct()
+
+    /** Režimy ve spodním řádku: nejvýš tři (aby se vešly celé), FOTO vždy. */
+    private fun rowModes(): List<Mode> {
+        val saved = modeList(KEY_MODE_ROW)
+        return if (Mode.PHOTO in saved && saved.size <= ROW_MAX) saved else listOf(Mode.PORTRAIT, Mode.PHOTO, Mode.VIDEO)
+    }
+
+    /** Všechny ostatní v pořadí, jak si je uživatel srovnal (i NOC, kterou telefon zrovna neumí). */
+    private fun allMoreModes(): List<Mode> {
+        val row = rowModes()
+        val saved = modeList(KEY_MODE_MORE).filter { it !in row }
+        return saved + listOf(Mode.PRO, Mode.NIGHT, Mode.PANO, Mode.PORTRAIT, Mode.VIDEO).filter { it !in row && it !in saved }
+    }
+
+    private fun moreModes(): List<Mode> = allMoreModes().filter { it in availableModes() }
+
+    private fun modeIcon(m: Mode) = when (m) {
+        Mode.PRO -> R.drawable.ic_pro
+        Mode.NIGHT -> R.drawable.ic_night
+        Mode.PHOTO -> R.drawable.ic_camera
+        Mode.PORTRAIT -> R.drawable.ic_person
+        Mode.VIDEO -> R.drawable.ic_video
+        Mode.PANO -> R.drawable.ic_pano
+    }
 
     private fun rebuildModeRow() {
-        if (modeRow.childCount == 0) {
+        val row = rowModes().filter { it in availableModes() }
+        if (modeRow.tag != row) {
+            modeRow.removeAllViews()
+            modeRow.tag = row
             fun item(t: Any, label: String, click: () -> Unit) = modeRow.addView(TextView(this).apply {
                 text = label
                 tag = t
@@ -1188,55 +1222,201 @@ class MainActivity : ComponentActivity() {
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT)
                 setOnClickListener { click() }
             })
-            for (m in listOf(Mode.PORTRAIT, Mode.PHOTO, Mode.VIDEO)) item(m, m.label) { setMode(m) }
+            for (m in row) item(m, m.label) { setMode(m) }
             item(MORE, "DALŠÍ") { showMoreModes() }
         }
         updateModeUi()
     }
 
     private var morePanel: View? = null
+    private var moreEdit = false
     private val moreBack = object : androidx.activity.OnBackPressedCallback(false) {
         override fun handleOnBackPressed() { hideMoreModes() }
     }
 
-    /** Panel nad řádkem režimů; zavře se výběrem, ťuknutím mimo nebo Zpět. */
+    /** Velký panel DALŠÍ nad řádkem režimů, s úpravou pořadí přetažením. */
+    @SuppressLint("ClickableViewAccessibility")
     private fun showMoreModes() {
         if (morePanel != null) { hideMoreModes(); return }
         if (recording != null || countdown != null || series != null || pano != null) return
+        hideScene()
+        setFilterPanel(false)
+        moreEdit = false
         val root = preview.parent as android.widget.FrameLayout
-        val box = LinearLayout(this).apply {
-            background = Ui.round(this@MainActivity, 0xF52A2A2D.toInt(), 22)
-            setPadding(dp(6), dp(8), dp(6), dp(8))
-            isClickable = true
-        }
-        for (m in moreModes()) box.addView(TextView(this).apply {
-            val on = m == mode
-            Ui.barButton(this, when (m) { Mode.PRO -> R.drawable.ic_pro; Mode.NIGHT -> R.drawable.ic_night; else -> R.drawable.ic_pano },
-                m.label, if (on) ACCENT else Color.WHITE)
-            isClickable = true
-            isFocusable = true
-            setPadding(dp(4), dp(10), dp(4), dp(8))
-            setOnClickListener { hideMoreModes(); setMode(m) }
-        }, LinearLayout.LayoutParams(dp(88), -2))
         val cover = android.widget.FrameLayout(this)
-        cover.setOnClickListener { hideMoreModes() }
+        val tiles = ArrayList<View>()
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Ui.round(this@MainActivity, 0xF2161618.toInt(), 28, 0x33FFFFFF)
+            setPadding(dp(8), dp(20), dp(8), dp(16))
+            minimumHeight = dp(270)
+        }
+        val reset = TextView(this)
+        val edit = TextView(this)
+        for (b in listOf(reset, edit)) b.apply {
+            textSize = 15f
+            gravity = Gravity.CENTER
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            background = Ui.round(this@MainActivity, 0xF21C1C1E.toInt(), 20)
+            setPadding(dp(18), 0, dp(18), 0)
+            isFocusable = true
+        }
+
+        fun dashed() = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = dp(12).toFloat()
+            setStroke(dp(1), 0x99FFFFFF.toInt(), dp(4).toFloat(), dp(3).toFloat())
+        }
+
+        fun fill() {
+            tiles.clear()
+            card.removeAllViews()
+            for (part in moreModes().chunked(4)) {
+                val line = LinearLayout(this)
+                for (k in 0 until 4) {
+                    val m = part.getOrNull(k)
+                    val lp = LinearLayout.LayoutParams(0, dp(78), 1f).apply { setMargins(dp(3), 0, dp(3), dp(10)) }
+                    line.addView(if (m == null) View(this) else TextView(this).apply {
+                        Ui.barButton(this, modeIcon(m), m.label, if (m == mode && !moreEdit) ACCENT else Color.WHITE)
+                        if (m != mode || moreEdit) setTextColor(Color.WHITE)
+                        setPadding(0, dp(12), 0, 0)
+                        tag = m
+                        if (moreEdit) background = dashed()
+                        else { isFocusable = true; setOnClickListener { hideMoreModes(); setMode(m) } }
+                        tiles += this
+                    }, lp)
+                }
+                card.addView(line, LinearLayout.LayoutParams(-1, -2))
+            }
+            if (moreEdit) card.addView(TextView(this).apply {
+                text = "Přetáhni režim na nové místo. Dolů do řádku se vejdou nejvýš $ROW_MAX, FOTO tam zůstává."
+                textSize = 13f
+                setTextColor(Ui.TEXT2)
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(10), dp(12), 0)
+            })
+            edit.text = if (moreEdit) "Hotovo" else "Upravit"
+            edit.setTextColor(if (moreEdit) ACCENT else Color.WHITE)
+            reset.text = "Výchozí pořadí"
+            reset.setTextColor(Color.WHITE)
+            reset.visibility = if (moreEdit) View.VISIBLE else View.INVISIBLE
+            rebuildModeRow()
+            for (i in 0 until modeRow.childCount) modeRow.getChildAt(i).let { it.background = if (moreEdit && it.tag != MORE) dashed() else null }
+        }
+
+        edit.setOnClickListener { moreEdit = !moreEdit; fill() }
+        reset.setOnClickListener {
+            prefs.edit().remove(KEY_MODE_ROW).remove(KEY_MODE_MORE).apply()
+            modeRow.tag = null
+            fill()
+        }
+
+        fun hit(v: View, x: Float, y: Float): Boolean {
+            val a = IntArray(2)
+            v.getLocationOnScreen(a)
+            return x >= a[0] && x < a[0] + v.width && y >= a[1] && y < a[1] + v.height
+        }
+        fun rowItems() = (0 until modeRow.childCount).map { modeRow.getChildAt(it) }
+        fun inRow(y: Float): Boolean { val a = IntArray(2); modeScroll.getLocationOnScreen(a); return y >= a[1] - dp(6) }
+
+        // přetahování řeší podklad: dlaždice i spodní řádek jsou pod ním
+        var drag: Mode? = null
+        var source: View? = null
+        var ghost: TextView? = null
+        cover.setOnTouchListener { _, e ->
+            val x = e.rawX; val y = e.rawY
+            fun moveGhost() {
+                val a = IntArray(2)
+                cover.getLocationOnScreen(a)
+                ghost?.let { it.x = x - a[0] - dp(44); it.y = y - a[1] - dp(64) }
+            }
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> if (moreEdit) {
+                    source = (tiles + rowItems()).firstOrNull { it.tag is Mode && hit(it, x, y) }
+                    drag = source?.tag as? Mode
+                    drag?.let { m ->
+                        source?.alpha = 0.3f
+                        ghost = TextView(this).apply {
+                            Ui.barButton(this, modeIcon(m), m.label, ACCENT)
+                            background = Ui.round(this@MainActivity, 0xFF2A2A2D.toInt(), 14)
+                            setPadding(0, dp(12), 0, 0)
+                        }
+                        cover.addView(ghost, android.widget.FrameLayout.LayoutParams(dp(88), dp(72)))
+                        moveGhost()
+                        source?.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                    }
+                }
+                MotionEvent.ACTION_MOVE -> moveGhost()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val m = drag
+                    if (!moreEdit) {
+                        // ťuknutí do řádku rovnou přepne režim, jinam jen zavře
+                        val t = if (e.actionMasked == MotionEvent.ACTION_UP) rowItems().firstOrNull { hit(it, x, y) } else null
+                        hideMoreModes()
+                        if (t != null && t.tag != MORE) t.performClick()
+                    } else if (m != null) {
+                        source?.alpha = 1f
+                        ghost?.let { cover.removeView(it) }
+                        if (e.actionMasked == MotionEvent.ACTION_UP) {
+                            val over = (if (inRow(y)) rowItems() else tiles.toList()).firstOrNull { it.tag is Mode && hit(it, x, y) }?.tag as? Mode
+                            if (!moveMode(m, inRow(y), over)) Toast.makeText(this, if (m == Mode.PHOTO || over == Mode.PHOTO)
+                                "FOTO zůstává ve spodním řádku" else "Pusť režim na ten, se kterým se má vyměnit", Toast.LENGTH_SHORT).show()
+                        }
+                        fill()
+                    }
+                    drag = null; source = null; ghost = null
+                }
+            }
+            true
+        }
+
         // spodní okraj panelu těsně nad řádkem režimů
         val a = IntArray(2); val b = IntArray(2)
         root.getLocationInWindow(a); modeScroll.getLocationInWindow(b)
         val below = root.height - root.paddingBottom - (b[1] - a[1])
-        cover.addView(box, android.widget.FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
-            marginEnd = dp(12)
-            bottomMargin = below + dp(6)
+        val head = LinearLayout(this)
+        head.addView(reset, LinearLayout.LayoutParams(-2, dp(38)))
+        head.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        head.addView(edit, LinearLayout.LayoutParams(-2, dp(38)))
+        val all = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        all.addView(head, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(8), 0, dp(8), dp(10)) })
+        all.addView(card, LinearLayout.LayoutParams(-1, -2))
+        cover.addView(all, android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
+            setMargins(dp(10), 0, dp(10), below + dp(6))
         })
         root.addView(cover, android.widget.FrameLayout.LayoutParams(-1, -1))
         morePanel = cover
         moreBack.isEnabled = true
+        fill()
+    }
+
+    /** Přesune režim a uloží pořadí; false = tam dát nejde. */
+    private fun moveMode(m: Mode, toRow: Boolean, over: Mode?): Boolean {
+        val r = ModeOrder.move(rowModes().map { it.name }, allMoreModes().map { it.name }, m.name, toRow, over?.name, Mode.PHOTO.name, ROW_MAX)
+            ?: return false
+        prefs.edit().putString(KEY_MODE_ROW, r.first.joinToString(",")).putString(KEY_MODE_MORE, r.second.joinToString(",")).apply()
+        return true
     }
 
     private fun hideMoreModes() {
-        morePanel?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
+        val p = morePanel ?: return
+        (p.parent as? android.view.ViewGroup)?.removeView(p)
         morePanel = null
+        moreEdit = false
         moreBack.isEnabled = false
+        for (i in 0 until modeRow.childCount) modeRow.getChildAt(i).apply { background = null; alpha = 1f }
+        updateModeUi()
+    }
+
+    /** Nabídky skenu a QR kódu leží dole v obraze, ale vždy nad ovládáním. */
+    private fun placeScene() {
+        val root = preview.parent as? android.widget.FrameLayout ?: return
+        val h = root.height - root.paddingTop - root.paddingBottom
+        if (h <= 0 || preview.height == 0) return
+        val image = h - previewRect().bottom.toInt()
+        val controls = h - findViewById<View>(R.id.bottom_box).top - dp(24)
+        val lp = sceneBox.layoutParams as android.widget.FrameLayout.LayoutParams
+        val m = maxOf(image, controls)
+        if (lp.bottomMargin != m) { lp.bottomMargin = m; sceneBox.layoutParams = lp }
     }
 
     /** Obraz 4:3 se posune nahoru pod záhlaví, aby zoom ležel pod ním; 16:9 zůstává na střed. */
@@ -1253,6 +1433,7 @@ class MainActivity : ComponentActivity() {
             val lp = v.layoutParams as android.widget.FrameLayout.LayoutParams
             if (lp.bottomMargin != cut) { lp.bottomMargin = cut; v.layoutParams = lp }
         }
+        placeScene()
     }
 
     private fun setMode(m: Mode) {
@@ -1284,10 +1465,10 @@ class MainActivity : ComponentActivity() {
             val tv = modeRow.getChildAt(i) as TextView
             val inMore = mode in moreModes()
             if (tv.tag == MORE) {
-                tv.text = if (inMore) "${mode.label} ▾" else "DALŠÍ"
+                tv.text = if (inMore && morePanel == null) "${mode.label} ▾" else "DALŠÍ"
                 tv.contentDescription = if (inMore) "Režim ${mode.label}, další režimy" else "Další režimy"
             }
-            val sel = tv.tag == mode || (tv.tag == MORE && inMore)
+            val sel = if (morePanel != null) tv.tag == MORE else tv.tag == mode || (tv.tag == MORE && inMore)
             tv.setTextColor(if (sel) Color.WHITE else 0x99FFFFFF.toInt())
             tv.setTypeface(null, if (sel) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
         }
@@ -1320,7 +1501,7 @@ class MainActivity : ComponentActivity() {
         val photoMode = mode != Mode.VIDEO && mode != Mode.PANO
         filterBtn.visibility = if (photoMode) View.VISIBLE else View.GONE
         Ui.quick(filterBtn, R.drawable.ic_filter, "", "Filtry a barvy", fxMatrix() != null)
-        scanBtn.visibility = if (mode == Mode.PHOTO) View.VISIBLE else View.GONE
+        scanBtn.visibility = if (photoMode) View.VISIBLE else View.GONE
         Ui.quick(scanBtn, R.drawable.ic_scan, "", "Skenovat dokument", false)
         ratioBtn.visibility = if (mode == Mode.PANO) View.GONE else View.VISIBLE
         resBtn.visibility = ratioBtn.visibility
@@ -2959,31 +3140,89 @@ class MainActivity : ComponentActivity() {
     private var qrBusy = false
     private var qrText: String? = null
     private var qrBmp: Bitmap? = null
+    private var docHits = 0
+    private var docQuad: FloatArray? = null
+    private var qrQuad: FloatArray? = null
+    private val docHide = Runnable { scanPill.visibility = View.GONE; docQuad = null; docHits = 0; showMarks() }
     private val qrHide = Runnable { qrPill.visibility = View.GONE; qrText = null }
+    private val qrMarkHide = Runnable { qrQuad = null; showMarks() }
 
-    /** Zhruba 1,5× za sekundu se podívat, jestli v náhledu není QR kód. */
+    private fun hideScene() {
+        for (r in listOf(docHide, qrHide, qrMarkHide)) { ui.removeCallbacks(r); r.run() }
+    }
+
+    private fun showMarks() = faceOverlay.marks(listOfNotNull(docQuad, qrQuad))
+
+    /** Smí se teď něco nabízet? Při nahrávání, odpočtu a panoramatu by to rušilo. */
+    private fun sceneAllowed() = !quickVideo && recording == null && countdown == null && series == null && pano == null &&
+        !savingBusy && !bursting && openDialogs == 0 && morePanel == null && camera != null && !isFinishing
+
+    /** Zhruba 1,5× za sekundu se podívat, jestli v záběru není dokument nebo QR kód (ve všech režimech). */
     private val qrTick = object : Runnable {
         override fun run() {
             ui.postDelayed(this, 700)
-            if (qrBusy || mode != Mode.PHOTO || quickVideo || recording != null || countdown != null || savingBusy || bursting ||
-                openDialogs > 0 || camera == null || !prefs.getBoolean(KEY_QR, true)) return
+            val docs = prefs.getBoolean(KEY_DOCS, true)
+            val codes = prefs.getBoolean(KEY_QR, true)
+            if (!sceneAllowed() || (!docs && !codes)) {
+                if (docQuad != null || qrText != null) hideScene()
+                return
+            }
+            if (qrBusy) return
             val h = if (is169()) 1280 else 960
             val b = qrBmp?.takeIf { it.height == h } ?: Bitmap.createBitmap(720, h, Bitmap.Config.ARGB_8888).also { qrBmp = it }
             qrBusy = PreviewGrab.grab(preview, b, grabHandler) { ok ->
-                if (!ok) runOnUiThread { qrBusy = false }
+                val done = { runOnUiThread { qrBusy = false } }
+                if (!ok) done()
                 else runCatching {
-                    qrReader.process(com.google.mlkit.vision.common.InputImage.fromBitmap(b, 0))
-                        .addOnSuccessListener { l -> l.firstNotNullOfOrNull { it.rawValue?.takeIf { v -> v.isNotBlank() } }?.let { onQr(it) } }
-                        .addOnCompleteListener { runOnUiThread { qrBusy = false } }
-                }.onFailure { runOnUiThread { qrBusy = false } }
+                    if (docs) {
+                        val mid = Bitmap.createScaledBitmap(b, 240, h / 3, true)
+                        val small = Bitmap.createScaledBitmap(mid, 120, h / 6, true)
+                        val px = IntArray(small.width * small.height)
+                        small.getPixels(px, 0, small.width, 0, 0, small.width, small.height)
+                        val q = DocFinder.find(px, small.width, small.height)
+                        runOnUiThread { onDoc(q) }
+                    }
+                    if (codes) qrReader.process(com.google.mlkit.vision.common.InputImage.fromBitmap(b, 0))
+                        .addOnSuccessListener { l ->
+                            l.firstOrNull { !it.rawValue.isNullOrBlank() }?.let { code ->
+                                val p = code.cornerPoints
+                                onQr(code.rawValue!!, if (p != null && p.size == 4) FloatArray(8) { k ->
+                                    if (k % 2 == 0) p[k / 2].x / 720f else p[k / 2].y / h.toFloat()
+                                } else null)
+                            }
+                        }
+                        .addOnCompleteListener { done() }
+                    else done()
+                }.onFailure { done() }
             }
         }
     }
 
+    /** Podíly 0…1 → body v náhledu. */
+    private fun onPreview(q: FloatArray): FloatArray {
+        val r = previewRect()
+        return FloatArray(8) { k -> if (k % 2 == 0) r.left + q[k] * r.width() else r.top + q[k] * r.height() }
+    }
+
+    /** Dokument se nabídne, až když je vidět dvakrát po sobě (ať tlačítko neproblikává). */
+    private fun onDoc(q: FloatArray?) {
+        if (q == null || !sceneAllowed()) { docHits = 0; return }
+        if (++docHits < 2 && docQuad == null) return
+        ui.removeCallbacks(docHide)
+        ui.postDelayed(docHide, 2000)
+        docQuad = onPreview(q)
+        showMarks()
+        scanPill.visibility = View.VISIBLE
+    }
+
     private fun qrLink(t: String): Uri? = Uri.parse(t.trim()).takeIf { it.scheme?.lowercase() in listOf("http", "https") && !it.host.isNullOrEmpty() }
 
-    private fun onQr(text: String) {
-        if (mode != Mode.PHOTO || openDialogs > 0 || isFinishing) return
+    private fun onQr(text: String, quad: FloatArray?) {
+        if (!sceneAllowed()) return
+        ui.removeCallbacks(qrMarkHide)
+        ui.postDelayed(qrMarkHide, 1600)
+        qrQuad = quad?.let { onPreview(it) }
+        showMarks()
         ui.removeCallbacks(qrHide)
         ui.postDelayed(qrHide, 5000)
         if (text == qrText && qrPill.visibility == View.VISIBLE) return
@@ -5871,16 +6110,19 @@ class MainActivity : ComponentActivity() {
     private fun showDisplaySettings(onClosed: () -> Unit) = categoryDialog("Zobrazení", onClosed) { box ->
         val gridCb = sCheck("Mřížka (třetiny)", prefs.getBoolean(KEY_GRID, false))
         val levelCb = sCheck("Vodováha", prefs.getBoolean(KEY_LEVEL, false))
-        val qrCb = sCheck("Číst QR kódy v náhledu (FOTO)", prefs.getBoolean(KEY_QR, true))
+        val docCb = sCheck("Nabídnout sken, když je v záběru dokument", prefs.getBoolean(KEY_DOCS, true))
+        val qrCb = sCheck("Číst QR kódy v náhledu", prefs.getBoolean(KEY_QR, true))
         box.addView(gridCb)
         box.addView(levelCb)
+        box.addView(docCb)
         box.addView(qrCb)
-        box.addView(sNote("Přečtený kód se ukáže nahoře. Nic se neotevře samo, nejdřív uvidíš celou adresu."))
+        box.addView(sNote("Nabídka se ukáže dole v obraze ve všech režimech, ne při nahrávání. Nic se neotevře samo, nejdřív uvidíš celou adresu."))
         val save: () -> Unit = {
             prefs.edit()
                 .putBoolean(KEY_GRID, gridCb.isChecked)
                 .putBoolean(KEY_LEVEL, levelCb.isChecked)
                 .putBoolean(KEY_QR, qrCb.isChecked)
+                .putBoolean(KEY_DOCS, docCb.isChecked)
                 .apply()
             updateTopBar()
             if (levelCb.isChecked) level.start() else level.stop()
@@ -6505,6 +6747,7 @@ class MainActivity : ComponentActivity() {
         const val KEY_VIDEO_MODE = "videoMode"
         const val KEY_NOTIF_ASKED = "notifAsked"
         private const val MORE = "more"
+        private const val ROW_MAX = 3
         const val KEY_MODE = "mode"
         const val KEY_TIMER = "timer"
         const val KEY_PALM = "palmGesture"
@@ -6544,6 +6787,9 @@ class MainActivity : ComponentActivity() {
         const val KEY_TIMER_GAP = "timerGap"
         const val KEY_DIM = "dimMinutes"
         const val KEY_QR = "readQr"
+        const val KEY_DOCS = "offerScan"
+        const val KEY_MODE_ROW = "modeRow"
+        const val KEY_MODE_MORE = "modeMore"
         const val KEY_KEEP_MODE = "keepMode"
         const val KEY_KEEP_CAM = "keepCamera"
         const val KEY_KEEP_FLASH = "keepFlash"
