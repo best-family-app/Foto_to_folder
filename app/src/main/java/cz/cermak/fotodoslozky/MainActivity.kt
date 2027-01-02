@@ -1399,8 +1399,11 @@ class MainActivity : ComponentActivity() {
 
     private fun hideMoreModes() {
         val p = morePanel ?: return
-        (p.parent as? android.view.ViewGroup)?.removeView(p)
+        // nejdřív odpojit: odebrání během dotyku pošle panelu „zrušeno“ a zavřel by se podruhé (pád 1.44)
         morePanel = null
+        p.setOnTouchListener(null)
+        p.visibility = View.GONE
+        p.post { (p.parent as? android.view.ViewGroup)?.removeView(p) }
         moreEdit = false
         moreBack.isEnabled = false
         for (i in 0 until modeRow.childCount) modeRow.getChildAt(i).apply { background = null; alpha = 1f }
