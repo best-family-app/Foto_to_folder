@@ -95,7 +95,8 @@ object Trash {
             val mime = DocumentsContract.Document.MIME_TYPE_DIR
             val made = DocumentsContract.createDocument(cr, parent, mime, name) ?: return null
             // úložiště mohlo název změnit → takovou složku nepoužívat
-            val real = list(parent)?.firstOrNull { it.uri == made }?.name
+            val madeId = DocumentsContract.getDocumentId(made)
+            val real = list(parent)?.firstOrNull { DocumentsContract.getDocumentId(it.uri) == madeId }?.name
             if (real != name) {
                 if (list(made)?.isEmpty() == true) runCatching { DocumentsContract.deleteDocument(cr, made) }
                 return null

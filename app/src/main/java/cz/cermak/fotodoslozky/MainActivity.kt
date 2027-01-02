@@ -4900,39 +4900,60 @@ class MainActivity : ComponentActivity() {
     }
 
     private var undoPop: android.widget.PopupWindow? = null
+    private var undoId = 0
 
-    /** Proužek dole v okně, kde leží [host]: „text · Vrátit“, po 6 s zmizí. */
-    private fun undoBar(host: View, text: String, onUndo: () -> Unit) {
+    /**
+     * Proužek „text · Vrátit“ na 6 s. [hosts] = okna od horního ke spodnímu a výška proužku nad jejich spodkem;
+     * když se okno zavře (poslední fotka, návrat ke kameře), proužek pokračuje v tom pod ním, nakonec nad kamerou.
+     */
+    private fun undoBar(hosts: List<Pair<View, Int>>, text: String, onUndo: () -> Unit) {
         runCatching { undoPop?.dismiss() }
         undoPop = null
-        if (!host.isAttachedToWindow) return
-        val bar = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            background = Ui.round(this@MainActivity, 0xFF3A3A3E.toInt(), 16)
-        }
-        val pop = android.widget.PopupWindow(bar, resources.displayMetrics.widthPixels - dp(48), -2, false)
-        bar.addView(TextView(this).apply {
-            this.text = text; textSize = 15f; setTextColor(Color.WHITE)
-            setPadding(dp(16), dp(14), dp(8), dp(14))
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        bar.addView(TextView(this).apply {
-            this.text = "Vrátit"; textSize = 15f; setTextColor(ACCENT)
-            setTypeface(null, android.graphics.Typeface.BOLD)
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            setOnClickListener { runCatching { pop.dismiss() }; onUndo() }
-        })
-        pop.elevation = dp(8).toFloat()
-        undoPop = pop
-        runCatching { pop.showAtLocation(host, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, dp(110)) }
-        // okno pod proužkem se zavřelo → proužek s ním
-        host.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(v: View) {}
-            override fun onViewDetachedFromWindow(v: View) {
-                v.removeOnAttachStateChangeListener(this)
-                runCatching { pop.dismiss() }
+        val id = ++undoId
+        val until = android.os.SystemClock.uptimeMillis() + 6000
+        val places = hosts + (window.decorView to dp(250))
+
+        fun place() {
+            if (id != undoId || isFinishing || android.os.SystemClock.uptimeMillis() >= until) return
+            val (host, up) = places.firstOrNull { it.first.isAttachedToWindow } ?: return
+            val bar = LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                background = Ui.round(this@MainActivity, 0xFF3A3A3E.toInt(), 16)
             }
-        })
-        ui.postDelayed({ if (undoPop === pop) { undoPop = null; runCatching { pop.dismiss() } } }, 6000)
+            val pop = android.widget.PopupWindow(bar, minOf(resources.displayMetrics.widthPixels - dp(48), dp(420)), -2, false)
+            bar.addView(TextView(this).apply {
+                this.text = text; textSize = 15f; setTextColor(Color.WHITE)
+                setPadding(dp(16), dp(14), dp(8), dp(14))
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            bar.addView(TextView(this).apply {
+                this.text = "Vrátit"; textSize = 15f; setTextColor(ACCENT)
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setPadding(dp(16), dp(14), dp(16), dp(14))
+                setOnClickListener {
+                    if (id != undoId) return@setOnClickListener
+                    undoId++          // jen jednou
+                    undoPop = null
+                    runCatching { pop.dismiss() }
+                    onUndo()
+                }
+            })
+            pop.elevation = dp(8).toFloat()
+            undoPop = pop
+            runCatching { pop.showAtLocation(host, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, up) }
+            host.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {}
+                override fun onViewDetachedFromWindow(v: View) {
+                    v.removeOnAttachStateChangeListener(this)
+                    runCatching { pop.dismiss() }
+                    if (undoPop === pop) undoPop = null
+                    ui.post { place() }
+                }
+            })
+        }
+        place()
+        ui.postDelayed({
+            if (id == undoId) { undoId++; runCatching { undoPop?.dismiss() }; undoPop = null }
+        }, 6000)
     }
 
     /** Koš: smazané soubory, kolik dní zbývá, Obnovit / Odstranit / Vysypat koš. */
@@ -5632,14 +5653,18 @@ class MainActivity : ComponentActivity() {
             refilter()
         }
 
-        /** Smazat = přesunout do koše (jde vrátit). [after] se zavolá po přesunu, [host] = kde ukázat „Vrátit“. */
-        fun deleteItems(list0: List<SyncStore.Item>, host: View = grid, after: () -> Unit = {}) {
-            val list = list0.filter { it.uri.toString() !in sending }
+        val deleting = HashSet<String>()     // právě se přesouvá do koše – druhé rychlé ťuknutí se nepočítá
+        /** Smazat = přesunout do koše (jde vrátit). [after] se zavolá po přesunu, [host] = okno nad galerií, kde ukázat „Vrátit“, [onBack] dostane vrácený soubor. */
+        fun deleteItems(list0: List<SyncStore.Item>, host: Pair<View, Int>? = null, onBack: (Uri) -> Unit = {}, after: () -> Unit = {}) {
+            if (list0.isNotEmpty() && list0.all { it.uri.toString() in deleting }) return
+            val list = list0.filter { it.uri.toString() !in sending && it.uri.toString() !in deleting }
             if (list.isEmpty()) {
                 Toast.makeText(this, "Soubory se právě odesílají – nejde je smazat", Toast.LENGTH_SHORT).show()
                 return
             }
             val tree = treeUri() ?: return
+            val keys = list.map { it.uri.toString() }
+            deleting += keys
             ioExecutor.execute {
                 val r = Trash.put(this, tree, list) { d ->
                     if (list.size >= 20) runOnUiThread { showMoveProgress(d, list.size) }
@@ -5647,20 +5672,27 @@ class MainActivity : ComponentActivity() {
                 val gone = r.moved.map { it.second.toString() }.toSet()
                 runOnUiThread {
                     hideMoveProgress()
+                    deleting -= keys.toSet()
                     trashCount += gone.size
                     removeLocal(list.filter { it.uri.toString() in gone })
                     after()
-                    if (gone.isNotEmpty()) undoBar(if (host.isAttachedToWindow) host else grid,
+                    if (gone.isNotEmpty()) undoBar(listOfNotNull(host, grid to dp(110)),
                         "Přesunuto do koše" + (if (gone.size > 1) ": ${gone.size}" else "")) {
                         ioExecutor.execute {
-                            val b = Trash.restore(this, tree, r.moved.map { it.first })
+                            val b = Trash.restore(this, tree, r.moved.map { it.first }) { d ->
+                                if (gone.size >= 20) runOnUiThread { showMoveProgress(d, gone.size) }
+                            }
                             runOnUiThread {
+                                hideMoveProgress()
                                 if (b.failed > 0) Toast.makeText(this, "Nepodařilo se vrátit: ${b.failed} – zůstává v koši", Toast.LENGTH_LONG).show()
+                                b.moved.firstOrNull()?.let { m -> onBack(m.second) }
                                 reload()
                                 refreshPending()
+                                refreshFolderCount()
                             }
                         }
                     }
+                    refreshFolderCount()
                     val rest = list.filter { it.uri.toString() !in gone }
                     if (rest.isNotEmpty()) AlertDialog.Builder(this)
                         .setMessage("Do koše nejde přesunout: ${filesWord(rest.size)}. Odstranit z telefonu natrvalo?")
@@ -6032,7 +6064,9 @@ class MainActivity : ComponentActivity() {
             }
             vDel.setOnClickListener {
                 val it = items.getOrNull(idx) ?: return@setOnClickListener
-                deleteItems(listOf(it), root) { if (dlg.isShowing) show() }
+                // „Vrátit“ nad zápatím; po vrácení se ukáže zase ta samá fotka
+                deleteItems(listOf(it), root to (if (bottom.visibility == View.VISIBLE) bottom.height else dp(56)),
+                    onBack = { u -> curKey = u.toString() }) { if (dlg.isShowing) show() }
             }
             vSkip.setOnClickListener {
                 val it = items.getOrNull(idx) ?: return@setOnClickListener
